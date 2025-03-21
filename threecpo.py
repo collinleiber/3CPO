@@ -22,258 +22,6 @@ from clustpy.data import load_optdigits
 import matplotlib.pyplot as plt
 import time
 
-
-"""
-========
-Datasets
-========
-"""
-
-class _StemmedCountVectorizer(CountVectorizer):
-    """
-    Helper class to apply the stemming when counting words in a corpus. Combines the sklearn CountVectorizer with the nltk SnowballStemmer.
-    See: https://stackoverflow.com/questions/36182502/add-stemming-support-to-countvectorizer-sklearn
-    """
-
-    def build_analyzer(self):
-        stemmer = SnowballStemmer('english')
-        analyzer = super(_StemmedCountVectorizer, self).build_analyzer()
-        stemmed_words = lambda doc: (stemmer.stem(word) for word in analyzer(doc))
-        return stemmed_words
-
-
-def _transform_text_data(data: np.ndarray, use_tfidf: bool, use_stemming: bool, use_stop_words: bool, max_df: float | int, 
-                         min_df: float | int, max_features: int, min_variance : float, sublinear_tf: bool, 
-                         data_all: np.ndarray = None) -> np.ndarray:
-    if data_all is None:
-        data_all = data
-    # Create count matrix
-    if use_stemming:
-        vectorizer = _StemmedCountVectorizer(dtype=np.float64, stop_words="english" if use_stop_words else None, min_df=min_df, max_df=max_df, max_features=max_features)
-    else:
-        vectorizer = CountVectorizer(dtype=np.float64, stop_words="english" if use_stop_words else None, min_df=min_df, max_df=max_df, max_features=max_features)
-    data_sparse_all = vectorizer.fit_transform(data_all)
-    data_sparse = vectorizer.transform(data)
-    # (Optional) Check for variance threshold
-    if min_variance != 0:
-        selector = VarianceThreshold(min_variance)
-        data_sparse_all = selector.fit_transform(data_sparse_all)
-        data_sparse = selector.transform(data_sparse)
-    # (Optional) Apply tf-idf
-    if use_tfidf:
-        tfidf = TfidfTransformer(sublinear_tf=sublinear_tf)
-        tfidf.fit(data_sparse_all)
-        data_sparse = tfidf.transform(data_sparse)
-    data = np.asarray(data_sparse.todense())
-    return data
-
-def load_gene_expression_cancer_rna_seq(return_X_y: bool = False, downloads_path: str = None):
-    directory = _get_download_dir(downloads_path) + "/GeneExpressionRNASEQ/"
-    filename = directory + "gene+expression+cancer+rna+seq.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/401/gene+expression+cancer+rna+seq.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-        with tarfile.open(directory + "TCGA-PANCAN-HiSeq-801x20531.tar.gz", "r:gz") as tar:
-            tar.extractall(directory)
-    # Load data and labels
-    data = np.genfromtxt(directory + "TCGA-PANCAN-HiSeq-801x20531/data.csv", delimiter=",")[1:,1:]
-    labels_raw = np.genfromtxt(directory + "TCGA-PANCAN-HiSeq-801x20531/labels.csv", delimiter=",", dtype=str)[1:,1]
-    LE = LabelEncoder()
-    labels = LE.fit_transform(labels_raw)
-    # Return values
-    data = np.round(data, 0)
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="GeneExpressionCancerRNA-SEQ", data=data, target=labels)
-
-
-def load_sport_articles(return_X_y: bool = False, downloads_path: str = None):
-    directory = _get_download_dir(downloads_path) + "/SportArticles/"
-    filename = directory + "sports+articles+for+objectivity+analysis.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/450/sports+articles+for+objectivity+analysis.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-    # Parse excel file (can not be read by Pandas)
-    data = np.zeros((1000, 55), dtype=int)
-    labels = np.zeros(1000, dtype=np.int32)
-    row = -2 # first row is the header and should be skipped
-    column = 0
-    with open(directory + "features.xls", "r") as f:
-        for _, line in enumerate(f.readlines()):
-            if "</Table>" in line:
-                # Next table is not relevant for the data
-                break
-            if "<Row ss" in line:
-                # Next row starts
-                column = 0
-                row += 1
-            if row >= 0 and "<Cell>" in line:
-                if column == 2:
-                    assert "objective" in line or "subjective" in line
-                    labels[row] = 0 if "objective" in line else 1
-                if column > 3 and column < 59:
-                    data[row, column - 4] = int(line.split('"Number">')[1].split('</Data>')[0])
-                column += 1
-    # Return values
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="SportArticles", data=data, target=labels)
-
-
-def load_wholesale_customers(return_X_y: bool = False, downloads_path: str = None):
-    directory = _get_download_dir(downloads_path) + "/WholeCustomers/"
-    filename = directory + "wholesale+customers.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/292/wholesale+customers.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-    wholesale = np.genfromtxt(directory + "Wholesale customers data.csv", delimiter=",", skip_header=True)
-    labels = wholesale[:,0] - 1
-    data = wholesale[:,2:]
-    # Return values
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="WholesaleCustomers", data=data, target=labels)
-    
-def load_newsgroups(subset: str = "all", use_tfidf: bool = False, use_stemming: bool = True, use_stop_words: bool = True, 
-                    max_df: float | int = 1., min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0., 
-                    sublinear_tf: bool = False, return_X_y: bool = False) -> Bunch:
-    newsgroups = fetch_20newsgroups(subset=subset, remove=('headers', 'footers', 'quotes'))
-    data_raw = newsgroups.data
-    # Get all data so that transformations can be applied to all possible subsets
-    data_all = fetch_20newsgroups(subset="all", remove=('headers', 'footers', 'quotes')).data if subset != "all" else data_raw
-    data = _transform_text_data(data_raw, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
-                                sublinear_tf, data_all)
-    labels = newsgroups.target
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="20Newsgroups", data=data, target=labels)
-    
-def load_webkb(use_universities: tuple = None,
-               use_categories: tuple = ("student", "staff", "project", "faculty", "department", "course"), use_tfidf: bool = False, 
-               use_stemming: bool = True, use_stop_words: bool = True, max_df: float | int = 1., 
-               min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0, 
-               sublinear_tf: bool = False, remove_headers: bool = True, return_X_y: bool = False, 
-               downloads_path: str = None) -> Bunch:
-    possible_universities = ["misc", "wisconsin", "washington", "texas", "cornell"]
-    possible_categories = ["student", "staff", "project", "other", "faculty", "department", "course"]
-    if use_universities is None:
-        use_universities = possible_universities.copy()
-    assert all([uni in possible_universities for uni in use_universities])
-    if use_categories is None:
-        use_categories = possible_categories.copy()
-    assert all([cat in possible_categories for cat in use_categories])
-    # Check if data is already downloaded
-    directory = _get_download_dir(downloads_path) + "/WebKB/"
-    filename = directory + "webkb-data.gtar.gz"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("http://www.cs.cmu.edu/afs/cs.cmu.edu/project/theo-20/www/data/webkb-data.gtar.gz",
-                       filename)
-        # Unpack zipfile
-        with tarfile.open(filename, "r:gz") as tar:
-            for obj in tar.getmembers():
-                if obj.isdir():
-                    # Create Directory
-                    tar.extract(obj, directory)
-                else:
-                    # Can not handle filenames with special characters. Therefore, rename files
-                    new_name = obj.name.replace("~", "_").replace(".", "_").replace("^", "_").replace(":", "_").replace(
-                        "\r", "")
-                    # Get file content
-                    f = tar.extractfile(obj)
-                    lines = f.readlines()
-                    # Write file
-                    with open(directory + new_name, "wb") as output:
-                        for line in lines:
-                            output.write(line)
-    texts = []
-    labels = np.empty((0, 2), dtype=np.int32)
-    hmtl_tags = re.compile(r'<[^>]+>')
-    head_tags = re.compile(r'MIME-Version:[:,./\-\w\s]+<html>')
-    number_tags = re.compile(r'\d*')
-    # Read files
-    for i, category in enumerate(use_categories):
-        for j, univerity in enumerate(use_universities):
-            inner_directory = "{0}webkb/{1}/{2}/".format(directory, category, univerity)
-            files = os.listdir(inner_directory)
-            for file in files:
-                with open(inner_directory + file, "r", encoding='latin-1') as f:
-                    lines = f.read()
-                    if remove_headers:
-                        # Remove header
-                        lines = head_tags.sub('', lines)
-                    # Remove HTML tags
-                    lines = hmtl_tags.sub('', lines)
-                    lines = number_tags.sub('', lines)
-                    texts.append(lines)
-                    labels = np.r_[labels, [[i, j]]]
-    # Transform raw data
-    data = _transform_text_data(texts, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
-                                sublinear_tf)
-    # Return values
-    labels = labels[:, 0]
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="WebKB", data=data, target=labels, classes=[use_categories, use_universities])
-
-def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2,4,1)], max_cluster_random = 30, max_noise_random=15, 
-                    noise_const=20, max_jitter=5, amount_jitter=.2, random_state = 42, return_X_y: bool = False):
-    random_state = check_random_state(random_state)
-    n_clusters = len(cluster_proportions)
-    n_cluster_features = len(cluster_proportions[0])
-    if max_noise_random is None:
-        max_noise_random = []
-    elif type(max_noise_random) is int:
-        max_noise_random = [max_noise_random]
-    n_total_features = n_cluster_features + len(max_noise_random)
-    avg_cluster_sizes = size // n_clusters
-    labels = np.zeros(size, dtype=int) + n_clusters - 1
-    data = np.zeros((size, n_total_features))
-    for clust in range(n_clusters):
-        labels[clust * avg_cluster_sizes:(clust+1) * avg_cluster_sizes] = clust
-        cluster_size = (labels==clust).sum()
-        basic_cluster_values = random_state.randint(1, max_cluster_random + 1, cluster_size)
-        for i in range(n_cluster_features):
-            data[labels==clust, i] = basic_cluster_values * cluster_proportions[clust][i]
-    for i, max_random in enumerate(max_noise_random):
-        data[:, -(i+1)] = random_state.randint(0, max_random + 1, size)
-    if noise_const != None:
-        data = np.c_[data, [noise_const] * size]
-    # Add noise
-    is_noise = random_state.rand(data.shape[0], data.shape[1]) < amount_jitter 
-    noise_value = random_state.randint(1, max_jitter + 1, data.shape)
-    data[is_noise] += noise_value[is_noise]
-    # Shuffle data
-    random_order = np.arange(size)
-    random_state.shuffle(random_order)
-    data = data[random_order]
-    labels = labels[random_order]
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="Synth", data=data, target=labels)
-
 """
 =================
 Distance Function
@@ -333,7 +81,7 @@ def poisson_seeding(X: np.ndarray, n_clusters: int, random_state: np.random.Rand
     # Add new rows
     for i in range(1, n_clusters):
         distance_closest_row = np.minimum(distance_closest_row, [poisson_dist(x, selected_rows[i - 1]) for x in X])
-        squared_distances = distance_closest_row
+        squared_distances = distance_closest_row ** 2
         probs = squared_distances / squared_distances.sum()
         new_row_id = random_state.choice(X.shape[0], p=probs)
         selected_rows[i] = X[new_row_id]
@@ -902,13 +650,13 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             global_sum = row_sums.sum()
             row_lambdas_adj = (-X + row_sums.reshape((-1,1))) / (global_sum - column_lambdas_zero.reshape((1,-1)))
             # Calculate rewards
-            reward_in_c_minus = reward_in_c_minus.sum(0)
             reward_in_c_zero = X*np.log(row_lambdas_adj) + X*np.log(column_lambdas_zero).reshape((1,-1)) - row_lambdas_adj * column_lambdas_zero.reshape((1,-1))
             reward_in_c_zero = reward_in_c_zero.sum(0)
             # Select column that have a higher reward in C_zero
             c_zero = reward_in_c_zero > reward_in_c_minus
             # Add random columns to C_zero
-            prob_random = reward_in_c_minus / (reward_in_c_minus + reward_in_c_zero)
+            min_value = min(reward_in_c_minus.min(), reward_in_c_zero.min(), 0)
+            prob_random = (reward_in_c_zero + min_value) / (reward_in_c_minus + reward_in_c_zero + 2 * min_value)
             c_zero[prob_random > self.random_state.rand(X.shape[1])] = True
             if not np.any(c_zero):
                 # Set best value to True
@@ -1230,6 +978,7 @@ def transform_rf(X):
     return X_rf
 
 def transform_rca(X):
+    X = X.astype(float)
     X_row_sums = X.sum(axis=1)
     X_column_sums = X.sum(axis=0)
     X_total_sums = np.sum(X_column_sums)
@@ -1511,3 +1260,254 @@ def experiment_runtime(save_path=None):
     if save_path is not None:
         plt.savefig(save_path, bbox_inches='tight')
     plt.show()
+
+"""
+========
+Datasets
+========
+"""
+
+class _StemmedCountVectorizer(CountVectorizer):
+    """
+    Helper class to apply the stemming when counting words in a corpus. Combines the sklearn CountVectorizer with the nltk SnowballStemmer.
+    See: https://stackoverflow.com/questions/36182502/add-stemming-support-to-countvectorizer-sklearn
+    """
+
+    def build_analyzer(self):
+        stemmer = SnowballStemmer('english')
+        analyzer = super(_StemmedCountVectorizer, self).build_analyzer()
+        stemmed_words = lambda doc: (stemmer.stem(word) for word in analyzer(doc))
+        return stemmed_words
+
+
+def _transform_text_data(data: np.ndarray, use_tfidf: bool, use_stemming: bool, use_stop_words: bool, max_df: float | int, 
+                         min_df: float | int, max_features: int, min_variance : float, sublinear_tf: bool, 
+                         data_all: np.ndarray = None) -> np.ndarray:
+    if data_all is None:
+        data_all = data
+    # Create count matrix
+    if use_stemming:
+        vectorizer = _StemmedCountVectorizer(dtype=np.float64, stop_words="english" if use_stop_words else None, min_df=min_df, max_df=max_df, max_features=max_features)
+    else:
+        vectorizer = CountVectorizer(dtype=np.float64, stop_words="english" if use_stop_words else None, min_df=min_df, max_df=max_df, max_features=max_features)
+    data_sparse_all = vectorizer.fit_transform(data_all)
+    data_sparse = vectorizer.transform(data)
+    # (Optional) Check for variance threshold
+    if min_variance != 0:
+        selector = VarianceThreshold(min_variance)
+        data_sparse_all = selector.fit_transform(data_sparse_all)
+        data_sparse = selector.transform(data_sparse)
+    # (Optional) Apply tf-idf
+    if use_tfidf:
+        tfidf = TfidfTransformer(sublinear_tf=sublinear_tf)
+        tfidf.fit(data_sparse_all)
+        data_sparse = tfidf.transform(data_sparse)
+    data = np.asarray(data_sparse.todense())
+    return data
+
+def load_gene_expression_cancer_rna_seq(return_X_y: bool = False, downloads_path: str = None):
+    directory = _get_download_dir(downloads_path) + "/GeneExpressionRNASEQ/"
+    filename = directory + "gene+expression+cancer+rna+seq.zip"
+    if not os.path.isfile(filename):
+        if not os.path.isdir(directory):
+            os.mkdir(directory)
+        _download_file("https://archive.ics.uci.edu/static/public/401/gene+expression+cancer+rna+seq.zip",
+                       filename)
+        # Unpack zipfile
+        with zipfile.ZipFile(filename, 'r') as zipf:
+            zipf.extractall(directory)
+        with tarfile.open(directory + "TCGA-PANCAN-HiSeq-801x20531.tar.gz", "r:gz") as tar:
+            tar.extractall(directory)
+    # Load data and labels
+    data = np.genfromtxt(directory + "TCGA-PANCAN-HiSeq-801x20531/data.csv", delimiter=",")[1:,1:]
+    labels_raw = np.genfromtxt(directory + "TCGA-PANCAN-HiSeq-801x20531/labels.csv", delimiter=",", dtype=str)[1:,1]
+    LE = LabelEncoder()
+    labels = LE.fit_transform(labels_raw)
+    # Return values
+    data = np.round(data, 0)
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="GeneExpressionCancerRNA-SEQ", data=data, target=labels)
+
+
+def load_sport_articles(return_X_y: bool = False, downloads_path: str = None):
+    directory = _get_download_dir(downloads_path) + "/SportArticles/"
+    filename = directory + "sports+articles+for+objectivity+analysis.zip"
+    if not os.path.isfile(filename):
+        if not os.path.isdir(directory):
+            os.mkdir(directory)
+        _download_file("https://archive.ics.uci.edu/static/public/450/sports+articles+for+objectivity+analysis.zip",
+                       filename)
+        # Unpack zipfile
+        with zipfile.ZipFile(filename, 'r') as zipf:
+            zipf.extractall(directory)
+    # Parse excel file (can not be read by Pandas)
+    data = np.zeros((1000, 55), dtype=int)
+    labels = np.zeros(1000, dtype=np.int32)
+    row = -2 # first row is the header and should be skipped
+    column = 0
+    with open(directory + "features.xls", "r") as f:
+        for _, line in enumerate(f.readlines()):
+            if "</Table>" in line:
+                # Next table is not relevant for the data
+                break
+            if "<Row ss" in line:
+                # Next row starts
+                column = 0
+                row += 1
+            if row >= 0 and "<Cell>" in line:
+                if column == 2:
+                    assert "objective" in line or "subjective" in line
+                    labels[row] = 0 if "objective" in line else 1
+                if column > 3 and column < 59:
+                    data[row, column - 4] = int(line.split('"Number">')[1].split('</Data>')[0])
+                column += 1
+    # Return values
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="SportArticles", data=data, target=labels)
+
+
+def load_wholesale_customers(return_X_y: bool = False, downloads_path: str = None):
+    directory = _get_download_dir(downloads_path) + "/WholeCustomers/"
+    filename = directory + "wholesale+customers.zip"
+    if not os.path.isfile(filename):
+        if not os.path.isdir(directory):
+            os.mkdir(directory)
+        _download_file("https://archive.ics.uci.edu/static/public/292/wholesale+customers.zip",
+                       filename)
+        # Unpack zipfile
+        with zipfile.ZipFile(filename, 'r') as zipf:
+            zipf.extractall(directory)
+    wholesale = np.genfromtxt(directory + "Wholesale customers data.csv", delimiter=",", skip_header=True)
+    labels = wholesale[:,0] - 1
+    data = wholesale[:,2:]
+    # Return values
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="WholesaleCustomers", data=data, target=labels)
+    
+def load_newsgroups(subset: str = "all", use_tfidf: bool = False, use_stemming: bool = True, use_stop_words: bool = True, 
+                    max_df: float | int = 1., min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0., 
+                    sublinear_tf: bool = False, return_X_y: bool = False) -> Bunch:
+    newsgroups = fetch_20newsgroups(subset=subset, remove=('headers', 'footers', 'quotes'))
+    data_raw = newsgroups.data
+    # Get all data so that transformations can be applied to all possible subsets
+    data_all = fetch_20newsgroups(subset="all", remove=('headers', 'footers', 'quotes')).data if subset != "all" else data_raw
+    data = _transform_text_data(data_raw, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
+                                sublinear_tf, data_all)
+    labels = newsgroups.target
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="20Newsgroups", data=data, target=labels)
+    
+def load_webkb(use_universities: tuple = None,
+               use_categories: tuple = ("student", "staff", "project", "faculty", "department", "course"), use_tfidf: bool = False, 
+               use_stemming: bool = True, use_stop_words: bool = True, max_df: float | int = 1., 
+               min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0, 
+               sublinear_tf: bool = False, remove_headers: bool = True, return_X_y: bool = False, 
+               downloads_path: str = None) -> Bunch:
+    possible_universities = ["misc", "wisconsin", "washington", "texas", "cornell"]
+    possible_categories = ["student", "staff", "project", "other", "faculty", "department", "course"]
+    if use_universities is None:
+        use_universities = possible_universities.copy()
+    assert all([uni in possible_universities for uni in use_universities])
+    if use_categories is None:
+        use_categories = possible_categories.copy()
+    assert all([cat in possible_categories for cat in use_categories])
+    # Check if data is already downloaded
+    directory = _get_download_dir(downloads_path) + "/WebKB/"
+    filename = directory + "webkb-data.gtar.gz"
+    if not os.path.isfile(filename):
+        if not os.path.isdir(directory):
+            os.mkdir(directory)
+        _download_file("http://www.cs.cmu.edu/afs/cs.cmu.edu/project/theo-20/www/data/webkb-data.gtar.gz",
+                       filename)
+        # Unpack zipfile
+        with tarfile.open(filename, "r:gz") as tar:
+            for obj in tar.getmembers():
+                if obj.isdir():
+                    # Create Directory
+                    tar.extract(obj, directory)
+                else:
+                    # Can not handle filenames with special characters. Therefore, rename files
+                    new_name = obj.name.replace("~", "_").replace(".", "_").replace("^", "_").replace(":", "_").replace(
+                        "\r", "")
+                    # Get file content
+                    f = tar.extractfile(obj)
+                    lines = f.readlines()
+                    # Write file
+                    with open(directory + new_name, "wb") as output:
+                        for line in lines:
+                            output.write(line)
+    texts = []
+    labels = np.empty((0, 2), dtype=np.int32)
+    hmtl_tags = re.compile(r'<[^>]+>')
+    head_tags = re.compile(r'MIME-Version:[:,./\-\w\s]+<html>')
+    number_tags = re.compile(r'\d*')
+    # Read files
+    for i, category in enumerate(use_categories):
+        for j, univerity in enumerate(use_universities):
+            inner_directory = "{0}webkb/{1}/{2}/".format(directory, category, univerity)
+            files = os.listdir(inner_directory)
+            for file in files:
+                with open(inner_directory + file, "r", encoding='latin-1') as f:
+                    lines = f.read()
+                    if remove_headers:
+                        # Remove header
+                        lines = head_tags.sub('', lines)
+                    # Remove HTML tags
+                    lines = hmtl_tags.sub('', lines)
+                    lines = number_tags.sub('', lines)
+                    texts.append(lines)
+                    labels = np.r_[labels, [[i, j]]]
+    # Transform raw data
+    data = _transform_text_data(texts, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
+                                sublinear_tf)
+    # Return values
+    labels = labels[:, 0]
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="WebKB", data=data, target=labels, classes=[use_categories, use_universities])
+
+def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2,4,1)], max_cluster_random = 30, max_noise_random=15, 
+                    noise_const=20, max_jitter=5, amount_jitter=.2, random_state = 42, return_X_y: bool = False):
+    random_state = check_random_state(random_state)
+    n_clusters = len(cluster_proportions)
+    n_cluster_features = len(cluster_proportions[0])
+    if max_noise_random is None:
+        max_noise_random = []
+    elif type(max_noise_random) is int:
+        max_noise_random = [max_noise_random]
+    n_total_features = n_cluster_features + len(max_noise_random)
+    avg_cluster_sizes = size // n_clusters
+    labels = np.zeros(size, dtype=int) + n_clusters - 1
+    data = np.zeros((size, n_total_features))
+    for clust in range(n_clusters):
+        labels[clust * avg_cluster_sizes:(clust+1) * avg_cluster_sizes] = clust
+        cluster_size = (labels==clust).sum()
+        basic_cluster_values = random_state.randint(1, max_cluster_random + 1, cluster_size)
+        for i in range(n_cluster_features):
+            data[labels==clust, i] = basic_cluster_values * cluster_proportions[clust][i]
+    for i, max_random in enumerate(max_noise_random):
+        data[:, -(i+1)] = random_state.randint(0, max_random + 1, size)
+    if noise_const != None:
+        data = np.c_[data, [noise_const] * size]
+    # Add noise
+    is_noise = random_state.rand(data.shape[0], data.shape[1]) < amount_jitter 
+    noise_value = random_state.randint(1, max_jitter + 1, data.shape)
+    data[is_noise] += noise_value[is_noise]
+    # Shuffle data
+    random_order = np.arange(size)
+    random_state.shuffle(random_order)
+    data = data[random_order]
+    labels = labels[random_order]
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="Synth", data=data, target=labels)
