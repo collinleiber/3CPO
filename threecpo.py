@@ -309,7 +309,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
     column_lambdas_ : np.ndarray
         The cluster-specific column lambdas
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str="rf+kmeans++", random_state: np.random.RandomState | int=None):
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str="pkmeans++", random_state: np.random.RandomState | int=None):
         self.n_clusters = n_clusters
         self.n_init = n_init
         self.max_iter = max_iter
@@ -672,7 +672,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             c_zero = np.zeros(X.shape[1], dtype=bool)
         return c_one, c_zero, c_minus
 
-
     def update_lambdas(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, c_minus: np.ndarray) -> (np.ndarray, np.ndarray):
         """
         Update row and the cluster-specific column lambdas in c_one.
@@ -732,7 +731,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             column_biases = (self.n_clusters - 1) * np.log(column_sums)
         return column_biases
 
-
     def update_column_partitions(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
         """
         Update the column partition into c_minus, c_zero and c_one.
@@ -764,7 +762,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         if not self.ignore_c_zero:
             reward_in_c_zero = get_log_probs_poisson(X, row_lambdas, column_lambdas_zero).sum(0) + reward_for_row_lambda
         else:
-            reward_in_c_zero = -np.ones(X.shape[1]) * np.inf
+            reward_in_c_zero = -np.inf
         # Get reward for c_one
         reward_in_c_one = np.zeros(X.shape[1])
         for clust in range(self.n_clusters):
@@ -788,7 +786,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             print("force c_one to True at position", best_column)
         assert np.all((c_one.astype(int) + c_zero.astype(int) + c_minus.astype(int)) == 1)
         return c_one, c_zero, c_minus
-
 
     def update_labels_through_prob(self, X: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, c_one: np.ndarray) -> np.ndarray:
         """
@@ -816,7 +813,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             probs[:, clust] = probs_clust.sum(1)
         labels = np.argmax(probs, axis=1)
         return labels
-
 
     def calculate_reward(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, c_minus: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> float:
         """
@@ -868,7 +864,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         reward = reward - integer_penalty(int(self.n_clusters)) - X.shape[0] * np.log(self.n_clusters)
         return reward
 
-
     def fit(self, X: np.ndarray, y:np.ndarray=None) -> 'ThreeCPO':
         """
         Fit 3CPO to the given data set.
@@ -898,20 +893,26 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         column_biases = self.get_column_biases(column_lambdas_zero)
         self.reward_ = -np.inf
         for _ in range(self.n_init):
+            n_c_zero_changes = 0
+            n_c_minus_changes = 0
             # Initialize
             c_one, c_zero, c_minus = self.init_column_partitions(X, column_lambdas_zero, reward_in_c_minus)
             labels = initial_poisson_clustering_labels(X[:, ~c_minus], self.n_clusters, self.init_strat, self.random_state)
-            old_c_minus = -np.ones(X.shape[1])
+            c_minus_not_changed = False
             # Start procdeure
-            for _ in range(self.max_iter):
-                column_selection_not_changed = np.array_equal(old_c_minus, c_minus)
-                row_lambdas, column_lambdas_one = self.update_lambdas(X, labels, row_lambdas if column_selection_not_changed else None, c_minus)
+            for iteration in range(self.max_iter):
+                row_lambdas, column_lambdas_one = self.update_lambdas(X, labels, row_lambdas if c_minus_not_changed else None, c_minus)
                 old_c_minus = c_minus
                 old_c_zero = c_zero
                 c_one, c_zero, c_minus = self.update_column_partitions(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
                 old_labels = labels 
                 labels = self.update_labels_through_prob(X, row_lambdas, column_lambdas_one, c_one)
-                if np.array_equal(labels, old_labels) and np.array_equal(c_zero, old_c_zero) and np.array_equal(c_minus, old_c_minus):
+                # Check column lambdas changes
+                c_minus_not_changed = np.array_equal(old_c_minus, c_minus)
+                c_zero_not_changed = np.array_equal(old_c_zero, c_zero)
+                n_c_minus_changes = n_c_minus_changes + (not c_minus_not_changed)
+                n_c_zero_changes = n_c_zero_changes + (not c_zero_not_changed)
+                if np.array_equal(labels, old_labels) and c_zero_not_changed and c_minus_not_changed:
                     break
             # Save result with best reward
             reward_iter = self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases)
@@ -924,6 +925,9 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
                 self.column_lambdas_minus_ = column_lambdas_minus
                 self.column_lambdas_zero_ = column_lambdas_zero
                 self.column_lambdas_one_ = column_lambdas_one
+                self.n_iter_ = iteration + 1
+                self.n_c_minus_changes = n_c_minus_changes
+                self.n_c_zero_changes = n_c_zero_changes
         return self
 
     def predict(self, X):
@@ -946,7 +950,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         row_lambdas = row_sums / row_sums.sum()
         labels = self.update_labels_through_prob(X, row_lambdas, self.column_lambdas_one_, self.c_one_)
         return labels
-    
 
 """
 ===========
@@ -1511,3 +1514,18 @@ def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2
         return data, labels
     else:
         return Bunch(dataset_name="Synth", data=data, target=labels)
+
+if __name__ == "__main__":
+    from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
+    from clustpy.metrics import unsupervised_clustering_accuracy as acc
+    X, L = load_sport_articles(return_X_y=True)
+
+    n_clusters = np.unique(L).shape[0]
+
+    tcpo = ThreeCPO(n_clusters, n_init=1)
+    tcpo.fit(X)
+
+    print(tcpo.n_iter_, tcpo.n_c_minus_changes, tcpo.n_c_zero_changes)
+    print("NMI", nmi(L, tcpo.labels_))
+    print("ARI", ari(L, tcpo.labels_))
+    print("ACC", acc(L, tcpo.labels_))
