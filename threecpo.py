@@ -224,7 +224,7 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
             centers = kpp(X, self.n_clusters, random_state=self.random_state)[0]
             centers = normalize(centers)
             labels, _ = pairwise_distances_argmin_min(X, centers, metric='euclidean', metric_kwargs={'squared': True})
-            for _ in range(self.max_iter):
+            for iteration in range(self.max_iter):
                 # Optimization step
                 centers = np.array([np.mean(X[labels == cluster_id], axis=0) for cluster_id in range(self.n_clusters)])
                 centers = normalize(centers)
@@ -239,6 +239,7 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
                 self.inertia_ = inertia_iter
                 self.cluster_centers_ = centers
                 self.labels_ = labels.astype(np.int32)
+                self.n_iter_ = iteration + 1
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """
@@ -443,7 +444,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
             # Initialize
             labels  = initial_poisson_clustering_labels(X, self.n_clusters, self.init_strat, self.random_state)
             # Start procdeure
-            for _ in range(self.max_iter):
+            for iteration in range(self.max_iter):
                 column_lambdas = self.update_column_lambdas(X, labels)
                 old_labels = labels 
                 if assignmnets_using_prob:
@@ -460,6 +461,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
                 self.reward_ = reward_iter
                 self.labels_ = labels.astype(np.int32)
                 self.column_lambdas_ = column_lambdas
+                self.n_iter_ = iteration + 1
 
     def fit(self, X: np.ndarray, y: np.ndarray=None) -> 'PoissonL':
         """
@@ -957,6 +959,18 @@ Experiments
 ===========
 """
 
+def metric_n_iter(X, labels_true, labels_pred, algorithm_obj):
+    if hasattr(algorithm_obj, "n_iter_"):
+        return algorithm_obj.n_iter_
+    else:
+        return -1
+    
+def metric_n_features(X, labels_true, labels_pred, algorithm_obj):
+    if hasattr(algorithm_obj, "c_one_"):
+        return algorithm_obj.c_one_.sum()
+    else:
+        return -1
+
 def transform_uni_length(X):
     X_uni_row = normalize(X)
     return X_uni_row
@@ -1000,7 +1014,8 @@ def bm25(X, k=1.5, b=0.75):
     return bm25
 
 def experiment_table():
-    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari)]
+    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("features", metric_n_features, metric_type="custom")]
     datasets = [EvaluationDataset("Synth", load_synth_data),
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportArticles", load_sport_articles),
@@ -1031,7 +1046,8 @@ def experiment_tfidf():
     df_results
 
 def experiment_ablations():
-    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari)]
+    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("features", metric_n_features, metric_type="custom")]
     datasets = [EvaluationDataset("Synth", load_synth_data),
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportArticles", load_sport_articles),
@@ -1516,6 +1532,10 @@ def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2
         return Bunch(dataset_name="Synth", data=data, target=labels)
 
 if __name__ == "__main__":
+    experiment_table()
+
+    exit()
+
     from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
     from clustpy.metrics import unsupervised_clustering_accuracy as acc
     X, L = load_sport_articles(return_X_y=True)
