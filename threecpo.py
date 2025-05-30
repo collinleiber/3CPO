@@ -80,7 +80,10 @@ def poisson_seeding(X: np.ndarray, n_clusters: int, random_state: np.random.Rand
     distance_closest_row = np.ones(X.shape[0]) * np.inf
     # Add new rows
     for i in range(1, n_clusters):
-        distance_closest_row = np.minimum(distance_closest_row, [poisson_dist(x, selected_rows[i - 1]) for x in X])
+        if X.shape[1] > 1:
+            distance_closest_row = np.minimum(distance_closest_row, [poisson_dist(x, selected_rows[i - 1]) for x in X])
+        else:
+            distance_closest_row = np.minimum(distance_closest_row, np.abs(X[:, 0] - selected_rows[i - 1]))
         squared_distances = distance_closest_row ** 2
         probs = squared_distances / squared_distances.sum()
         new_row_id = random_state.choice(X.shape[0], p=probs)
@@ -592,12 +595,14 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         The initialization strategy for the labels. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'pkmeans++'
     init_strat_columns : str
         The initialization strategy for the columns in c_minus. Can be 'random' or 'default'
-    ignore_column_bias: bool
-        If true, the bias for column selection is 0. Used for ablation study
-    ignore_c_minus: bool
+    column_bias_type : str
+        Type of column bias. Can be 'none', 'mdl' or 'bic'
+    ignore_c_minus : bool
         If true, C_minus will always be the empty set. Used for ablation study
-    ignore_c_zero: bool
+    ignore_c_zero : bool
         If true, C_zero will always be the empty set. Used for ablation study
+    track_reward : bool
+        track a list of the reward after wach operation
     random_state : np.random.RandomState | int
         The random state
 
@@ -620,15 +625,17 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
     column_lambdas_one_ : np.ndarray
         The cluster-specific column lambdas in C_one
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "pkmeans++", init_strat_columns: str = "default", ignore_column_bias: bool = False, ignore_c_minus: bool = False, ignore_c_zero: bool = False, random_state: np.random.RandomState | int = None):
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "pkmeans++", init_strat_columns: str = "default", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
+                 ignore_c_zero: bool = False, track_reward: bool = False, random_state: np.random.RandomState | int = None):
         self.n_clusters = n_clusters
         self.n_init = n_init
         self.max_iter = max_iter
         self.init_strat = init_strat.lower()
         self.init_strat_columns = init_strat_columns.lower()
-        self.ignore_column_bias = ignore_column_bias
+        self.column_bias_type = column_bias_type.lower()
         self.ignore_c_minus = ignore_c_minus
         self.ignore_c_zero = ignore_c_zero
+        self.track_reward = track_reward
         self.random_state = check_random_state(random_state)
 
     def init_column_partitions(self, X: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, init_strat : str, random_state : np.random.RandomState | int) -> (np.ndarray, np.ndarray, np.ndarray):
@@ -670,13 +677,13 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
                 min_value = min(reward_in_c_minus.min(), reward_in_c_zero.min(), 0)
                 prob_random = (reward_in_c_zero + min_value) / (reward_in_c_minus + reward_in_c_zero + 2 * min_value)
                 c_zero[prob_random > self.random_state.rand(X.shape[1])] = True
+                if not np.any(c_zero):
+                    # Set best value to True
+                    c_zero[np.argmax(reward_in_c_zero - reward_in_c_minus)] = True
             else:
                 c_zero = np.zeros(X.shape[1], dtype=bool)
                 random_columns = random_state.rand(X.shape[1])
-                c_zero[random_columns >= 0.5] = True
-            if not np.any(c_zero):
-                # Set best value to True
-                c_zero[np.argmax(reward_in_c_zero - reward_in_c_minus)] = True
+                c_zero[random_columns >= min(0.5, random_columns.max())] = True
         else:
             c_zero = np.ones(X.shape[1], dtype=bool)
         c_minus = ~c_zero
@@ -727,7 +734,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         # Return row and column lambdas
         return row_lambdas, column_lambdas_one
 
-    def get_column_biases(self, column_sums: np.ndarray) -> np.ndarray:
+    def get_column_biases(self, column_sums: np.ndarray, n_samples: int) -> np.ndarray:
         """
         Calculate the biases for columns within c_one.
 
@@ -735,16 +742,21 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         column_sums : np.ndarray
             The column sums
+        n_samples : int
+            The number of samples in the dataset
 
         Returns
         -------
         column_biases : np.ndarray
             The column biases
         """
-        if self.ignore_column_bias:
+        assert self.column_bias_type in ["none", "mdl", "bic"]
+        if self.column_bias_type == "none":
             column_biases = np.zeros(column_sums.shape[0])
-        else:
+        elif self.column_bias_type == "mdl":
             column_biases = (self.n_clusters - 1) * np.log(column_sums)
+        else:
+            column_biases = np.zeros(column_sums.shape[0]) + 0.5 * (self.n_clusters - 1) * np.log(n_samples)
         return column_biases
 
     def update_column_partitions(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
@@ -791,7 +803,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         reward_in_c_one = reward_in_c_one + reward_for_row_lambda - column_biases
         # Get column partitions
         c_one = (reward_in_c_one > reward_in_c_zero) & (reward_in_c_one > reward_in_c_minus)
-        c_zero = (reward_in_c_zero >= reward_in_c_one) & (reward_in_c_zero > reward_in_c_minus)
+        c_zero = (~c_one) & (reward_in_c_zero > reward_in_c_minus)
         c_minus = ~(c_one | c_zero)
         # Check that at least one column is contained in c_one
         if not np.any(c_one):
@@ -905,10 +917,11 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         if not self.ignore_c_minus:
             reward_in_c_minus = get_log_probs_poisson(X, np.ones(X.shape[0]), column_lambdas_minus).sum(0)
         else:
-            reward_in_c_minus = -np.ones(X.shape[1]) * np.inf
-        column_biases = self.get_column_biases(column_lambdas_zero)
+            reward_in_c_minus = -np.inf
+        column_biases = self.get_column_biases(column_lambdas_zero, X.shape[0])
         self.reward_ = -np.inf
         for _ in range(self.n_init):
+            all_rewards = ([], [], []) if self.track_reward else None
             n_c_zero_changes = 0
             n_c_minus_changes = 0
             # Initialize
@@ -918,16 +931,28 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             # Start procdeure
             for iteration in range(self.max_iter):
                 row_lambdas, column_lambdas_one = self.update_lambdas(X, labels, row_lambdas if c_minus_not_changed else None, c_minus)
+                if self.track_reward:
+                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
                 old_c_minus = c_minus
                 old_c_zero = c_zero
                 c_one, c_zero, c_minus = self.update_column_partitions(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
+                if self.track_reward:
+                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
                 old_labels = labels 
                 labels = self.update_labels_through_prob(X, row_lambdas, column_lambdas_one, c_one)
+                if self.track_reward:
+                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
                 # Check column lambdas changes
                 c_minus_not_changed = np.array_equal(old_c_minus, c_minus)
                 c_zero_not_changed = np.array_equal(old_c_zero, c_zero)
-                n_c_minus_changes = n_c_minus_changes + (not c_minus_not_changed)
-                n_c_zero_changes = n_c_zero_changes + (not c_zero_not_changed)
+                if not c_minus_not_changed:
+                    n_c_minus_changes = n_c_minus_changes + 1
+                    if self.track_reward:
+                        all_rewards[1].append(iteration)
+                if not c_zero_not_changed:
+                    n_c_zero_changes = n_c_zero_changes + 1
+                    if self.track_reward:
+                        all_rewards[2].append(iteration)
                 if np.array_equal(labels, old_labels) and c_zero_not_changed and c_minus_not_changed:
                     break
             # Save result with best reward
@@ -942,11 +967,13 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
                 self.column_lambdas_zero_ = column_lambdas_zero
                 self.column_lambdas_one_ = column_lambdas_one
                 self.n_iter_ = iteration + 1
-                self.n_c_minus_changes = n_c_minus_changes
-                self.n_c_zero_changes = n_c_zero_changes
+                self.n_c_minus_changes_ = n_c_minus_changes
+                self.n_c_zero_changes_ = n_c_zero_changes
+                if self.track_reward:
+                    self.all_rewards_ = (np.array(all_rewards[0]), np.array(all_rewards[1]), np.array(all_rewards[2]))
         return self
 
-    def predict(self, X):
+    def predict(self, X: np.ndarray) -> np.ndarray:
         """
         Predict labels for the given data set using 3CPO.
 
@@ -966,6 +993,31 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         row_lambdas = row_sums / row_sums.sum()
         labels = self.update_labels_through_prob(X, row_lambdas, self.column_lambdas_one_, self.c_one_)
         return labels
+
+    def plot_reward(self, formulatea_as_reward: bool = True, add_column_changes: bool = True) -> None:
+        """
+        Plot the changes of the reward during optimization.
+
+        Parameters
+        ----------
+        formulatea_as_reward : bool
+            Defines whether the y-axis shows a reward or a loss (loss = -reward)
+        add_column_changes : bool
+            Add the column changes to the plot as vertical dashed lines
+        """
+        assert hasattr(self, "all_rewards_"), "Make sure that the algorithm has been fitted with track_reward = True."
+        y_values = tcpo.all_rewards_[0] if formulatea_as_reward else -tcpo.all_rewards_[0]
+        plt.plot(np.arange(len(y_values)) / 3 , y_values)
+        plt.xlabel("iteration")
+        plt.ylabel("reward" if formulatea_as_reward else "loss")
+        if add_column_changes:
+            y_axis_limit = plt.ylim()
+            for i, entry in enumerate(tcpo.all_rewards_[1]):
+                plt.plot([entry + 2 / 3 - 0.01] * 2, [y_axis_limit[0], y_axis_limit[1]], "r--", label="change of C_-" if i == 0 else None)
+            for i, entry in enumerate(tcpo.all_rewards_[2]):
+                plt.plot([entry + 2 / 3 + 0.01] * 2, [y_axis_limit[0], y_axis_limit[1]], "g--", label="change of C_0" if i == 0 else None)
+            plt.legend(loc="best")
+        plt.show()
 
 """
 ===========
@@ -1069,10 +1121,11 @@ def experiment_ablations():
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Newsgroups", load_newsgroups),
                 EvaluationDataset("GeneData", load_gene_expression_cancer_rna_seq)]
-    algorithms =[EvaluationAlgorithm("SubPoisson", ThreeCPO, params={"n_clusters":None, "n_init":10}),
-                EvaluationAlgorithm("SubPoisson_wo_c_minus", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_minus":True}),
-                EvaluationAlgorithm("SubPoisson_wo_c_zero", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_zero":True}),
-                EvaluationAlgorithm("SubPoisson_wo_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_column_bias":True})]
+    algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
+                EvaluationAlgorithm("3CPO_wo_c_minus", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_minus":True}),
+                EvaluationAlgorithm("3CPO_wo_c_zero", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_zero":True}),
+                EvaluationAlgorithm("3CPO_wo_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"none"}),
+                EvaluationAlgorithm("3CPO_w_bic_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"bic"})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablation.csv", save_intermediate_results=True, random_state=1)
     df_results
 
@@ -1086,18 +1139,19 @@ def experiment_ablations_initialization():
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Newsgroups", load_newsgroups),
                 EvaluationDataset("GeneData", load_gene_expression_cancer_rna_seq)]
-    algorithms =[EvaluationAlgorithm("SubPoisson_pkmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "pkmeans++", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("SubPoisson_pkmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "pkmeans++", "init_strat_columns": "default"}),
-                EvaluationAlgorithm("SubPoisson_random_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("SubPoisson_random_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("SubPoisson_kmeans_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("SubPoisson_kmeans_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("SubPoisson_kmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("SubPoisson_kmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("SubPoisson_rf+kmeans_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("SubPoisson_rf+kmeans_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("SubPoisson_rf+kmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("SubPoisson_rf+kmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++", "init_strat_columns": "default"})]
+    algorithms =[#EvaluationAlgorithm("3CPO_pkmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "pkmeans++", "init_strat_columns": "random"}),
+                 #EvaluationAlgorithm("3CPO_pkmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "pkmeans++", "init_strat_columns": "default"}),
+                 EvaluationAlgorithm("3CPO_random_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random", "init_strat_columns": "random"}),
+                 EvaluationAlgorithm("3CPO_random_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random", "init_strat_columns": "default"}),
+                 EvaluationAlgorithm("3CPO_kmeans_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans", "init_strat_columns": "random"}),
+                 EvaluationAlgorithm("3CPO_kmeans_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans", "init_strat_columns": "default"}),
+                 #EvaluationAlgorithm("3CPO_kmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++", "init_strat_columns": "random"}),
+                 #EvaluationAlgorithm("3CPO_kmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++", "init_strat_columns": "default"}),
+                 EvaluationAlgorithm("3CPO_rf+kmeans_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans", "init_strat_columns": "random"}),
+                 EvaluationAlgorithm("3CPO_rf+kmeans_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans", "init_strat_columns": "default"}),
+                 #EvaluationAlgorithm("3CPO_rf+kmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++", "init_strat_columns": "random"}),
+                 #EvaluationAlgorithm("3CPO_rf+kmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++", "init_strat_columns": "default"})
+                 ]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablation_initialization.csv", save_intermediate_results=True, random_state=1)
     df_results
 
@@ -1577,14 +1631,25 @@ if __name__ == "__main__":
 
     from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
     from clustpy.metrics import unsupervised_clustering_accuracy as acc
-    X, L = load_sport_articles(return_X_y=True)
+    import matplotlib.pyplot as plt
+    X, L = load_synth_data(return_X_y=True)
 
     n_clusters = np.unique(L).shape[0]
 
-    tcpo = ThreeCPO(n_clusters, n_init=1)
+    tcpo = ThreeCPO(n_clusters, n_init=10, init_strat= "kmeans", init_strat_columns= "default", track_reward=False, column_bias_type="mdl")
     tcpo.fit(X)
 
-    print(tcpo.n_iter_, tcpo.n_c_minus_changes, tcpo.n_c_zero_changes)
+    print(tcpo.n_iter_, tcpo.n_c_minus_changes_, tcpo.n_c_zero_changes_)
+    print("Reward", tcpo.reward_)
+    print("features", tcpo.c_one_.sum(), "/", X.shape[1])
     print("NMI", nmi(L, tcpo.labels_))
     print("ARI", ari(L, tcpo.labels_))
     print("ACC", acc(L, tcpo.labels_))
+
+    tcpo.plot_reward()
+    tcpo.plot_reward(False)
+
+    #plt.plot(np.arange(len(tcpo.all_rewards))/ 3 , tcpo.all_rewards)
+    #plt.xlabel("iteration")
+    #plt.ylabel("reward")
+    #plt.show()
