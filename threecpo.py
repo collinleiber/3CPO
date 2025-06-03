@@ -313,7 +313,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
     column_lambdas_ : np.ndarray
         The cluster-specific column lambdas
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str="pkmeans++", random_state: np.random.RandomState | int=None):
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str="rf+kmeans++", random_state: np.random.RandomState | int=None):
         self.n_clusters = n_clusters
         self.n_init = n_init
         self.max_iter = max_iter
@@ -625,7 +625,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
     column_lambdas_one_ : np.ndarray
         The cluster-specific column lambdas in C_one
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "pkmeans++", init_strat_columns: str = "default", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "rf+kmeans++", init_strat_columns: str = "default", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
                  ignore_c_zero: bool = False, track_reward: bool = False, random_state: np.random.RandomState | int = None):
         self.n_clusters = n_clusters
         self.n_init = n_init
@@ -695,7 +695,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             c_zero = np.zeros(X.shape[1], dtype=bool)
         return c_one, c_zero, c_minus
 
-    def update_lambdas(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, c_minus: np.ndarray) -> (np.ndarray, np.ndarray):
+    def update_lambdas(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, c_minus: np.ndarray) -> (np.ndarray, np.ndarray):
         """
         Update row and the cluster-specific column lambdas in c_one.
 
@@ -703,8 +703,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        labels : np.ndarray
-            The cluster labels
+        ids_in_clusters : np.ndarray
+            The ids of the samples within each cluster
         row_lambdas : np.ndarray
             The row lambdas
         c_minus : np.ndarray
@@ -725,7 +725,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         # Update column lambdas in C_one
         column_lambdas_one = np.ones((self.n_clusters, X.shape[1]))
         for clust in range(self.n_clusters):
-            in_cluster = (labels == clust)
+            in_cluster = ids_in_clusters[clust]
             cluster_subset = X[in_cluster]
             if cluster_subset.shape[0] == 0:
                 continue
@@ -759,7 +759,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             column_biases = np.zeros(column_sums.shape[0]) + 0.5 * (self.n_clusters - 1) * np.log(n_samples)
         return column_biases
 
-    def update_column_partitions(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
+    def update_column_partitions(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
         """
         Update the column partition into c_minus, c_zero and c_one.
 
@@ -767,8 +767,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        labels : np.ndarray
-            The cluster labels
+        ids_in_clusters : np.ndarray
+            The ids of the samples within each cluster
         row_lambdas : np.ndarray
             The row lambdas
         column_lambdas_one : np.ndarray
@@ -790,11 +790,11 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         if not self.ignore_c_zero:
             reward_in_c_zero = get_log_probs_poisson(X, row_lambdas, column_lambdas_zero).sum(0) + reward_for_row_lambda
         else:
-            reward_in_c_zero = -np.inf
+            reward_in_c_zero = -np.ones(X.shape[1]) * np.inf
         # Get reward for c_one
         reward_in_c_one = np.zeros(X.shape[1])
         for clust in range(self.n_clusters):
-            in_cluster = (labels==clust)
+            in_cluster = ids_in_clusters[clust]
             cluster_subset = X[in_cluster]
             if cluster_subset.shape[0] == 0:
                 continue
@@ -842,7 +842,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         labels = np.argmax(probs, axis=1)
         return labels
 
-    def calculate_reward(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, c_minus: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> float:
+    def calculate_reward(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, c_minus: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> float:
         """
         Update the column partition into c_minus, c_zero and c_one.
 
@@ -850,8 +850,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        labels : np.ndarray
-            The cluster labels
+        ids_in_clusters : np.ndarray
+            The ids of the samples within each cluster
         row_lambdas : np.ndarray
             The row lambdas
         column_lambdas_one : np.ndarray
@@ -879,7 +879,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         reward_zero = get_log_probs_poisson(X[:, c_zero], row_lambdas, column_lambdas_zero[c_zero]).sum()
         reward_one = 0
         for clust in range(self.n_clusters):
-            in_cluster = (labels==clust)
+            in_cluster = ids_in_clusters[clust]
             cluster_subset = X[in_cluster]
             if cluster_subset.shape[0] == 0:
                 continue
@@ -917,7 +917,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         if not self.ignore_c_minus:
             reward_in_c_minus = get_log_probs_poisson(X, np.ones(X.shape[0]), column_lambdas_minus).sum(0)
         else:
-            reward_in_c_minus = -np.inf
+            reward_in_c_minus = -np.ones(X.shape[1]) * np.inf
         column_biases = self.get_column_biases(column_lambdas_zero, X.shape[0])
         self.reward_ = -np.inf
         for _ in range(self.n_init):
@@ -927,21 +927,23 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             # Initialize
             c_one, c_zero, c_minus = self.init_column_partitions(X, column_lambdas_zero, reward_in_c_minus, self.init_strat_columns, self.random_state)
             labels = initial_poisson_clustering_labels(X[:, ~c_minus], self.n_clusters, self.init_strat, self.random_state)
+            ids_in_clusters = [np.where(labels == clust)[0] for clust in range(self.n_clusters)]
             c_minus_not_changed = False
             # Start procdeure
             for iteration in range(self.max_iter):
-                row_lambdas, column_lambdas_one = self.update_lambdas(X, labels, row_lambdas if c_minus_not_changed else None, c_minus)
+                row_lambdas, column_lambdas_one = self.update_lambdas(X, ids_in_clusters, row_lambdas if c_minus_not_changed else None, c_minus)
                 if self.track_reward:
-                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                    all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
                 old_c_minus = c_minus
                 old_c_zero = c_zero
-                c_one, c_zero, c_minus = self.update_column_partitions(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
+                c_one, c_zero, c_minus = self.update_column_partitions(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
                 if self.track_reward:
-                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                    all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
                 old_labels = labels 
                 labels = self.update_labels_through_prob(X, row_lambdas, column_lambdas_one, c_one)
+                ids_in_clusters = [np.where(labels == clust)[0] for clust in range(self.n_clusters)]
                 if self.track_reward:
-                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                    all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
                 # Check column lambdas changes
                 c_minus_not_changed = np.array_equal(old_c_minus, c_minus)
                 c_zero_not_changed = np.array_equal(old_c_zero, c_zero)
@@ -956,7 +958,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
                 if np.array_equal(labels, old_labels) and c_zero_not_changed and c_minus_not_changed:
                     break
             # Save result with best reward
-            reward_iter = self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases)
+            reward_iter = self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases)
             if reward_iter > self.reward_:
                 self.reward_ = reward_iter
                 self.labels_ = labels.astype(np.int32)
@@ -1006,15 +1008,15 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             Add the column changes to the plot as vertical dashed lines
         """
         assert hasattr(self, "all_rewards_"), "Make sure that the algorithm has been fitted with track_reward = True."
-        y_values = tcpo.all_rewards_[0] if formulatea_as_reward else -tcpo.all_rewards_[0]
+        y_values = self.all_rewards_[0] if formulatea_as_reward else -self.all_rewards_[0]
         plt.plot(np.arange(len(y_values)) / 3 , y_values)
         plt.xlabel("iteration")
         plt.ylabel("reward" if formulatea_as_reward else "loss")
         if add_column_changes:
             y_axis_limit = plt.ylim()
-            for i, entry in enumerate(tcpo.all_rewards_[1]):
+            for i, entry in enumerate(self.all_rewards_[1]):
                 plt.plot([entry + 2 / 3 - 0.01] * 2, [y_axis_limit[0], y_axis_limit[1]], "r--", label="change of C_-" if i == 0 else None)
-            for i, entry in enumerate(tcpo.all_rewards_[2]):
+            for i, entry in enumerate(self.all_rewards_[2]):
                 plt.plot([entry + 2 / 3 + 0.01] * 2, [y_axis_limit[0], y_axis_limit[1]], "g--", label="change of C_0" if i == 0 else None)
             plt.legend(loc="best")
         plt.show()
@@ -1624,15 +1626,128 @@ def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2
     else:
         return Bunch(dataset_name="Synth", data=data, target=labels)
 
+def load_reuters21578(subset: str = "all", categories: tuple = ("grain", "money-fx", "earn", "acq", "crude"),
+               use_tfidf: bool = True, use_stemming: bool = True, use_stop_words: bool = True, max_df: float | int = 1., 
+               min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0., 
+               sublinear_tf: bool = False, return_X_y: bool = False, downloads_path: str = None) -> Bunch:
+    subset = subset.lower()
+    assert subset in ["all", "train",
+                      "test", "test-cgi", "train-cgi"], "subset must match 'all', 'train', 'test', 'train-cgi' or 'test-cgi'. Your input {0}".format(subset)
+    # Check if data is already downloaded
+    directory = _get_download_dir(downloads_path) + "/Reuters21578/"
+    filename = directory + "reuters+21578+text+categorization+collection.zip"
+    if not os.path.isfile(filename):
+        if not os.path.isdir(directory):
+            os.mkdir(directory)
+        _download_file("https://archive.ics.uci.edu/static/public/137/reuters+21578+text+categorization+collection.zip",
+                       filename)
+        # Unpack zipfile
+        with zipfile.ZipFile(filename, 'r') as zipf:
+            zipf.extractall(directory)
+        with tarfile.open(directory + "reuters21578.tar.gz", "r:gz") as tar:
+            tar.extractall(directory)
+    # Load actual articles into arrays
+    all_topics = []
+    all_bodies = []
+    all_lewis_splits = []
+    all_cgi_splits = []
+    for file in os.listdir(directory):
+        if file.endswith(".sgm"):
+            in_body = False
+            with open(directory + file, "rb") as f:
+                for line in f.readlines():
+                    # Needed so that reut2-017.sgm is not crashing due to encoding
+                    line = line.decode('utf-8','ignore')
+                    # New entry starts
+                    if line.startswith("<REUTERS"):
+                        in_body = False
+                        body = ""
+                        topics = []
+                        lewis_split = line.split("LEWISSPLIT=\"")[1].split("\" CGISPLIT=")[0]
+                        cgi_split = line.split("CGISPLIT=\"")[1].split("\" OLDID=")[0]
+                        if "CSECS" in cgi_split:
+                            # 4 entries have an additional CSECS tag that should be removed
+                            cgi_split = cgi_split.split("\" CSECS=")[0]
+                        text_id = line.split("NEWID=\"")[1].split("\">")[0]
+                    # Extract topics
+                    if line.startswith("<TOPICS>"):
+                        topics_remaining = line
+                        while "<D>" in topics_remaining:
+                            topics_remaining = topics_remaining.split("<D>", 1)[1]
+                            topics.append(topics_remaining.split("</D>")[0])
+                    if line.startswith("<TEXT TYPE=\"UNPROC\""):
+                        in_body = True
+                    # Add title to text/body
+                    if "<TITLE>" in line:
+                        body += line.split("<TITLE>")[1].split("</TITLE>")[0] + ". "
+                    # New body starts. All following lines are part of the body
+                    if "<BODY>" in line:
+                        body += line.split("<BODY>")[1].replace("\n", " ")
+                        in_body = True
+                    elif in_body and line != " Reuter\n":
+                        # Check if body part is ending
+                        if "</BODY>" in line or "</TEXT>" in line:
+                            in_body = False
+                        else:
+                            body += line.replace("\n", " ")
+                    # Entry ends
+                    if line.startswith("</REUTERS>"):
+                        assert len(body) > 1, f"body empty in {file}, text id = {text_id}"
+                        assert len(lewis_split) > 1, f"lewis split empty in {file}, text id = {text_id}"
+                        assert len(cgi_split) > 1, f"cgi split empty in {file}, text id = {text_id}"
+                        all_bodies.append(body)
+                        all_lewis_splits.append(lewis_split)
+                        all_cgi_splits.append(cgi_split)
+                        all_topics.append(topics)
+    assert len(all_bodies) == 21578, "number of articles is not correct. Should be 21578 but is {0}".format(len(all_bodies))
+    # Filter documents to receive only articles with a single relevant category
+    for i in range(len(all_topics)-1, -1, -1):
+        hits = 0
+        new_topic = None
+        for t in all_topics[i]:
+            if categories is None or t in categories:
+                hits += 1
+                new_topic = t
+        if hits != 1:
+            del all_bodies[i]
+            del all_lewis_splits[i]
+            del all_cgi_splits[i]
+            del all_topics[i]
+        else:
+            all_topics[i] = new_topic
+    # Transform raw data
+    data = _transform_text_data(all_bodies, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
+                                sublinear_tf)
+    # Get labels
+    LE = LabelEncoder()
+    labels = LE.fit_transform(all_topics)
+    # Select subset
+    if subset != "all":
+        if subset == "train":
+            relevant = np.array(all_lewis_splits) == "TRAIN"
+        elif subset == "test":
+            relevant = np.array(all_lewis_splits) == "TEST"
+        elif subset == "train-cgi":
+            relevant = np.array(all_cgi_splits) == "TRAINING-SET"
+        elif subset == "test-cgi":
+            relevant = np.array(all_cgi_splits) == "PUBLISHED-TESTSET"
+        data = data[relevant]
+        labels = labels[relevant]
+    # Return values
+    if return_X_y:
+        return data, labels
+    else:
+        return Bunch(dataset_name="Reuters21578", data=data, target=labels, classes=categories)
+
 if __name__ == "__main__":
-    experiment_ablations_initialization()
+    experiment_ablations()
 
     exit()
 
     from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
     from clustpy.metrics import unsupervised_clustering_accuracy as acc
     import matplotlib.pyplot as plt
-    X, L = load_synth_data(return_X_y=True)
+    X, L = load_newsgroups(return_X_y=True)
 
     n_clusters = np.unique(L).shape[0]
 
