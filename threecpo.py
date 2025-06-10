@@ -1290,7 +1290,7 @@ def experiment_estimate_k(X, L, k_max=30, n_init=10, save_path=None):
         print("ARI", ari(L, threeCPO.labels_))
         print("NMI", nmi(L, threeCPO.labels_))
         print("ACC", acc(L, threeCPO.labels_))
-        my_reward = threeCPO.reward
+        my_reward = threeCPO.reward_
         print("Reward", my_reward)
         rewards.append(my_reward)
         if my_reward > best_reward:
