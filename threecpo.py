@@ -1,15 +1,6 @@
 import numpy as np
-from clustpy.data._utils import _download_file, _get_download_dir
-import os
-import zipfile
-import tarfile
-from sklearn.preprocessing import LabelEncoder
-from sklearn.datasets import fetch_20newsgroups
 from sklearn.datasets._base import Bunch
-from sklearn.feature_extraction.text import TfidfTransformer, CountVectorizer
-from sklearn.feature_selection import VarianceThreshold
-from nltk.stem import SnowballStemmer
-import re
+from sklearn.feature_extraction.text import TfidfTransformer
 from sklearn.utils import check_random_state
 from sklearn.cluster import KMeans, kmeans_plusplus as kpp
 from sklearn.metrics.pairwise import pairwise_distances_argmin_min
@@ -18,7 +9,11 @@ from sklearn.preprocessing import normalize
 from clustpy.utils import EvaluationAlgorithm, EvaluationDataset, EvaluationMetric, evaluate_multiple_datasets
 from clustpy.metrics import unsupervised_clustering_accuracy as acc
 from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
-from clustpy.data import load_optdigits
+from clustpy.data import load_optdigits as load_optdigits_clustpy, load_sport_articles as load_sport_articles_clustpy, \
+        load_wholesale_customers as load_wholesale_customers_clustpy, \
+        load_gene_expression_cancer_rna_seq as load_gene_expression_cancer_rna_seq_clustpy, \
+        load_newsgroups as load_newsgroups_clustpy, load_reuters21578 as load_reuters21578_clustpy, \
+        load_webkb as load_webkb_clustpy
 import matplotlib.pyplot as plt
 import time
 
@@ -50,8 +45,7 @@ def poisson_dist(x: np.ndarray, y: np.ndarray) -> float:
     N_xy = row_sum_x + row_sum_y
     dist_x = x * np.log(N_xy * x / row_sum_x / column_sums)
     dist_y = y * np.log(N_xy * y / row_sum_y / column_sums)
-    dist_comb = max(0, dist_x.sum() + dist_y.sum()) # consider numerical issues
-    dist = np.sqrt(dist_comb)
+    dist = max(0, dist_x.sum() + dist_y.sum()) # consider numerical issues
     return dist
 
 def poisson_seeding(X: np.ndarray, n_clusters: int, random_state: np.random.RandomState | int) -> np.ndarray:
@@ -100,7 +94,7 @@ def initial_poisson_clustering_labels(X: np.ndarray, n_clusters: int, init_strat
     - labels obtained by kmeans++ seeding (kmeans++)
     - labels obtained by normalizing the rows considering relative frequencies followed by a full kmaens run (rf+kmeans)
     - labels obtained by normalizing the rows considering relative frequencies followed by kmeans++ seeding (rf+kmeans++)
-    - labels obtained by kmeans++ seeding using the poisson distance (pkmeans++)
+    - labels obtained by kmeans++ seeding using the poisson distance (poisson++)
 
     Parameters
     ----------
@@ -109,7 +103,7 @@ def initial_poisson_clustering_labels(X: np.ndarray, n_clusters: int, init_strat
     n_clusters : int
         The number of clusters
     init_strat : str
-        The initialization strategy. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'pkmeans++'
+        The initialization strategy. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'poisson++'
     random_state : np.random.RandomState | int
         The random state
 
@@ -118,7 +112,7 @@ def initial_poisson_clustering_labels(X: np.ndarray, n_clusters: int, init_strat
     labels : np.ndarray
         The initial cluster labels
     """
-    assert init_strat in ["random", "kmeans", "kmeans++", "rf+kmeans", "rf+kmeans++", "pkmeans++"]
+    assert init_strat in ["random", "kmeans", "kmeans++", "rf+kmeans", "rf+kmeans++", "poisson++"]
     random_state = check_random_state(random_state)
     if init_strat.startswith("rf+"):
         # Normalize rows by relative frequencies
@@ -135,7 +129,7 @@ def initial_poisson_clustering_labels(X: np.ndarray, n_clusters: int, init_strat
     elif init_strat in ["kmeans++", "rf+kmeans++"]:
         centers_kpp, _ = kpp(X, n_clusters, random_state=random_state)
         labels, _ = pairwise_distances_argmin_min(X=X, Y=centers_kpp, metric='euclidean', metric_kwargs={'squared': True})
-    elif init_strat == "pkmeans++":
+    elif init_strat == "poisson++":
         centers_poisson = poisson_seeding(X, n_clusters, random_state)
         labels, _ = pairwise_distances_argmin_min(X=X, Y=centers_poisson, metric=poisson_dist)
     return labels
@@ -170,6 +164,8 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
         The cluster labels
     cluster_centers_ : np.ndarray
         The cluster centers
+    n_iter_ : int
+        The number of used iterations
     """
     def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, random_state: np.random.RandomState | int = None):
         self.n_clusters = n_clusters
@@ -261,6 +257,7 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
         labels, _ = pairwise_distances_argmin_min(X, self.cluster_centers_, metric='euclidean', metric_kwargs={'squared': True})
         return labels
 
+
 def get_log_probs_poisson(X: np.ndarray, row_lambdas: np.ndarray, column_lambdas: np.ndarray) -> np.ndarray:
     """
     Calculate the relevant part of the loss for Poisson-based approaches.
@@ -277,19 +274,19 @@ def get_log_probs_poisson(X: np.ndarray, row_lambdas: np.ndarray, column_lambdas
 
     Returns
     -------
-    reward : np.ndarray
-        The reward with respect to the given clustering parameters
+    log_probs : np.ndarray
+        The log probabilites with respect to the given clustering parameters
     """
-    #if row_lambdas is None or column_lambdas is None:
-    #    return np.zeros(X.shape)
     assert not np.any(row_lambdas == 0) and not np.any(column_lambdas == 0) 
     column_lambdas_log = np.log(column_lambdas)
     mus = row_lambdas.reshape((-1,1)) @ column_lambdas.reshape((1,-1))
-    return X * column_lambdas_log.reshape((1,-1)) - mus
+    log_probs = X * column_lambdas_log.reshape((1,-1)) - mus
+    return log_probs
+
 
 class PoissonL(BaseEstimator, ClusterMixin):
     """
-    The PoissonL/PoissonC algorithm.
+    The PoissonL algorithm.
 
     Parameters
     ----------
@@ -300,7 +297,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
     max_iter : int
         Maximum number of iterations during the optimization
     init_strat : str
-        The initialization strategy. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'pkmeans++'
+        The initialization strategy. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'poisson++'
     random_state : np.random.RandomState | int
         The random state
 
@@ -312,8 +309,10 @@ class PoissonL(BaseEstimator, ClusterMixin):
         The cluster labels
     column_lambdas_ : np.ndarray
         The cluster-specific column lambdas
+    n_iter_ : int
+        The number of used iterations
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str="rf+kmeans++", random_state: np.random.RandomState | int=None):
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str="poisson++", random_state: np.random.RandomState | int=None):
         self.n_clusters = n_clusters
         self.n_init = n_init
         self.max_iter = max_iter
@@ -345,7 +344,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
             column_lambdas[clust] = cluster_column_sum / cluster_column_sum.sum()
         return column_lambdas
 
-    def update_labels_through_prob(self, X: np.ndarray, row_lambdas: np.ndarray, column_lambdas: np.ndarray) -> np.ndarray:
+    def update_labels(self, X: np.ndarray, row_lambdas: np.ndarray, column_lambdas: np.ndarray) -> np.ndarray:
         """
         Update the cluster labels using probabilities.
 
@@ -368,32 +367,6 @@ class PoissonL(BaseEstimator, ClusterMixin):
             probs_clust = get_log_probs_poisson(X, row_lambdas, column_lambdas[clust])
             probs[:, clust] = probs_clust.sum(1)
         labels = np.argmax(probs, axis=1)
-        return labels
-    
-    def update_labels_through_chisquare(self, X: np.ndarray, row_lambdas: np.ndarray, column_lambdas: np.ndarray) -> np.ndarray:
-        """
-        Update the cluster labels using Chi-squared.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            The data matrix
-        row_lambdas : np.ndarray
-            The row lambdas
-        column_lambdas : np.ndarray
-            The cluster-specific column lambdas
-
-        Returns
-        -------
-        labels : np.ndarray
-            The updated labels
-        """
-        diffs = np.zeros((X.shape[0], self.n_clusters))
-        for clust in range(self.n_clusters):
-            mus = row_lambdas.reshape((-1,1)) @ column_lambdas[clust].reshape((1,-1))
-            diffs_clust = (X - mus)**2 / mus
-            diffs[:, clust] = diffs_clust.sum(1)
-        labels = np.argmin(diffs, axis=1)
         return labels
 
     def calculate_reward(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas: np.ndarray) -> float:
@@ -426,7 +399,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
             reward += probs_clust.sum()
         return reward
 
-    def _poisson_clustering(self, X: np.ndarray, assignmnets_using_prob: bool) -> None:
+    def fit(self, X: np.ndarray, y: np.ndarray=None) -> 'PoissonL':
         """
         Execute the actual PoissonL/PoissonC clustering process.
 
@@ -450,12 +423,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
             for iteration in range(self.max_iter):
                 column_lambdas = self.update_column_lambdas(X, labels)
                 old_labels = labels 
-                if assignmnets_using_prob:
-                    # PoissonL algorithm
-                    labels = self.update_labels_through_prob(X, row_lambdas, column_lambdas)
-                else:
-                    # PoissonC algorithm
-                    labels = self.update_labels_through_chisquare(X, row_lambdas, column_lambdas)
+                labels = self.update_labels(X, row_lambdas, column_lambdas)
                 if np.array_equal(labels, old_labels):
                     break
             # Save result with best reward
@@ -466,25 +434,6 @@ class PoissonL(BaseEstimator, ClusterMixin):
                 self.column_lambdas_ = column_lambdas
                 self.n_iter_ = iteration + 1
 
-    def fit(self, X: np.ndarray, y: np.ndarray=None) -> 'PoissonL':
-        """
-        Fit PoissonL to the given data set.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            The data matrix
-        y : np.ndarray
-            The labels
-
-        Returns
-        -------
-        self : PoissonL
-            This instance of the PoissonL algorithm
-        """
-        self._poisson_clustering(X, assignmnets_using_prob=True)
-        return self
-
     def predict(self, X: np.ndarray) -> np.ndarray:
         """
         Predict labels for the given data set using PoissonL.
@@ -502,30 +451,37 @@ class PoissonL(BaseEstimator, ClusterMixin):
         X = X.astype(float)
         X += 1e-10
         row_lambdas = X.sum(1)
-        labels = self.update_labels_through_prob(X, self.column_lambdas_, row_lambdas)
+        labels = self.update_labels(X, self.column_lambdas_, row_lambdas)
         return labels
 
 class PoissonC(PoissonL):
-
-    def fit(self, X: np.ndarray, y: np.ndarray=None) -> 'PoissonC':
+    
+    def update_labels(self, X: np.ndarray, row_lambdas: np.ndarray, column_lambdas: np.ndarray) -> np.ndarray:
         """
-        Fit PoissonC to the given data set.
+        Update the cluster labels using Chi-squared.
 
         Parameters
         ----------
         X : np.ndarray
             The data matrix
-        y : np.ndarray
-            The labels
+        row_lambdas : np.ndarray
+            The row lambdas
+        column_lambdas : np.ndarray
+            The cluster-specific column lambdas
 
         Returns
         -------
-        self : PoissonC
-            This instance of the PoissonC algorithm
+        labels : np.ndarray
+            The updated labels
         """
-        self._poisson_clustering(X, assignmnets_using_prob=False)
-        return self
-    
+        diffs = np.zeros((X.shape[0], self.n_clusters))
+        for clust in range(self.n_clusters):
+            mus = row_lambdas.reshape((-1,1)) @ column_lambdas[clust].reshape((1,-1))
+            diffs_clust = (X - mus)**2 / mus
+            diffs[:, clust] = diffs_clust.sum(1)
+        labels = np.argmin(diffs, axis=1)
+        return labels
+
     def predict(self, X: np.ndarray) -> np.ndarray:
         """
         Predict labels for the given data set using PoissonL.
@@ -543,7 +499,7 @@ class PoissonC(PoissonL):
         X = X.astype(float)
         X += 1e-10
         row_lambdas = X.sum(1)
-        labels = self.update_labels_through_chisquare(X, self.column_lambdas_, row_lambdas)
+        labels = self.update_labels(X, self.column_lambdas_, row_lambdas)
         return labels
 
 """
@@ -592,9 +548,9 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
     max_iter : int
         Maximum number of iterations during the optimization
     init_strat : str
-        The initialization strategy for the labels. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'pkmeans++'
+        The initialization strategy for the labels. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'poisson++'
     init_strat_columns : str
-        The initialization strategy for the columns in c_minus. Can be 'random' or 'default'
+        The initialization strategy for the columns in c_minus. Can be 'random' or 'strategy'
     column_bias_type : str
         Type of column bias. Can be 'none', 'mdl' or 'bic'
     ignore_c_minus : bool
@@ -602,7 +558,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
     ignore_c_zero : bool
         If true, C_zero will always be the empty set. Used for ablation study
     track_reward : bool
-        track a list of the reward after wach operation
+        track a list of the reward after each operation
     random_state : np.random.RandomState | int
         The random state
 
@@ -614,9 +570,9 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         The cluster labels
     c_minus_ : np.ndarray
         Indicator array for columns in C_minus
-    c_zero : np.ndarray
+    c_zero_ : np.ndarray
         Indicator array for columns in C_zero
-    c_one : np.ndarray
+    c_one_ : np.ndarray
         Indicator array for columns in C_one
     column_lambdas_minus_ : np.ndarray
         The cluster-specific column lambdas in C_minus
@@ -624,8 +580,17 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         The cluster-specific column lambdas in C_zero
     column_lambdas_one_ : np.ndarray
         The cluster-specific column lambdas in C_one
+    n_c_minus_changes_ : int
+        The number of changes in C_minus
+    n_c_zero_changes_ : int
+        The number of changes in C_zero
+    n_iter_ : int
+        The number of used iterations
+    all_rewards_ : tuple
+        Tuple containig build as follows: (reward after each operation, iteration of change in C_Minus, iteration of change in C_zero).
+        Is None if track_reward is False
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "rf+kmeans++", init_strat_columns: str = "default", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "poisson++", init_strat_columns: str = "random", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
                  ignore_c_zero: bool = False, track_reward: bool = False, random_state: np.random.RandomState | int = None):
         self.n_clusters = n_clusters
         self.n_init = n_init
@@ -638,7 +603,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         self.track_reward = track_reward
         self.random_state = check_random_state(random_state)
 
-    def init_column_partitions(self, X: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, init_strat : str, random_state : np.random.RandomState | int) -> (np.ndarray, np.ndarray, np.ndarray):
+    def init_column_partitions(self, X: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, init_strat_columns : str, random_state : np.random.RandomState | int) -> (np.ndarray, np.ndarray, np.ndarray):
         """
         Initialize the column partition into c_minus, c_zero and c_one.
 
@@ -650,8 +615,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             The column lambdas in c_zero
         reward_in_c_minus : np.ndarray
             The rewards in c_minus
-        init_strat : str
-            The initialization strategy for the columns in c_minus. Can be 'random' or 'default'
+        init_strat_columns : str
+            The initialization strategy for the columns in c_minus. Can be 'random' or 'strategy'
         random_state : np.random.RandomState | int
             The random state
 
@@ -661,10 +626,10 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         tuple : (np.ndarray, np.ndarray, np.ndarray)
             The partitions c_one, c_zero and c_minus
         """
-        assert init_strat in ["default", "random"]
+        assert init_strat_columns in ["strategy", "random"]
         # Init selection for C_minus vs C_zero
         if not self.ignore_c_minus:
-            if init_strat == "default":
+            if init_strat_columns == "strategy":
                 row_sums = X.sum(1)
                 global_sum = row_sums.sum()
                 row_lambdas_adj = (-X + row_sums.reshape((-1,1))) / (global_sum - column_lambdas_zero.reshape((1,-1)))
@@ -844,7 +809,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
 
     def calculate_reward(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, c_minus: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> float:
         """
-        Update the column partition into c_minus, c_zero and c_one.
+        Calculate the reward of 3CPO.
 
         Parameters
         ----------
@@ -939,7 +904,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
                 c_one, c_zero, c_minus = self.update_column_partitions(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
                 if self.track_reward:
                     all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
-                old_labels = labels 
+                old_labels = labels
                 labels = self.update_labels_through_prob(X, row_lambdas, column_lambdas_one, c_one)
                 ids_in_clusters = [np.where(labels == clust)[0] for clust in range(self.n_clusters)]
                 if self.track_reward:
@@ -996,7 +961,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         labels = self.update_labels_through_prob(X, row_lambdas, self.column_lambdas_one_, self.c_one_)
         return labels
 
-    def plot_reward(self, formulatea_as_reward: bool = True, add_column_changes: bool = True) -> None:
+    def plot_reward(self, formulatea_as_reward: bool = True, add_column_changes: bool = True, save_path: str = None) -> None:
         """
         Plot the changes of the reward during optimization.
 
@@ -1006,19 +971,25 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
             Defines whether the y-axis shows a reward or a loss (loss = -reward)
         add_column_changes : bool
             Add the column changes to the plot as vertical dashed lines
+        save_path : str
+            Path were the plot should be saved
         """
         assert hasattr(self, "all_rewards_"), "Make sure that the algorithm has been fitted with track_reward = True."
         y_values = self.all_rewards_[0] if formulatea_as_reward else -self.all_rewards_[0]
         plt.plot(np.arange(len(y_values)) / 3 , y_values)
-        plt.xlabel("iteration")
-        plt.ylabel("reward" if formulatea_as_reward else "loss")
+        plt.xlabel("Iteration", fontsize=20)
+        plt.ylabel("Reward" if formulatea_as_reward else "Loss", fontsize=20)
         if add_column_changes:
             y_axis_limit = plt.ylim()
             for i, entry in enumerate(self.all_rewards_[1]):
-                plt.plot([entry + 2 / 3 - 0.01] * 2, [y_axis_limit[0], y_axis_limit[1]], "r--", label="change of C_-" if i == 0 else None)
+                plt.plot([entry + 2 / 3 - 0.03] * 2, [y_axis_limit[0], y_axis_limit[1]], "r--", label="change of C_-" if i == 0 else None)
             for i, entry in enumerate(self.all_rewards_[2]):
-                plt.plot([entry + 2 / 3 + 0.01] * 2, [y_axis_limit[0], y_axis_limit[1]], "g--", label="change of C_0" if i == 0 else None)
-            plt.legend(loc="best")
+                plt.plot([entry + 2 / 3 + 0.03] * 2, [y_axis_limit[0], y_axis_limit[1]], "g--", label="change of C_0" if i == 0 else None)
+            #plt.legend(loc="best")
+        plt.xticks(fontsize=15)
+        plt.yticks([])
+        if save_path is not None:
+            plt.savefig(save_path, bbox_inches='tight')
         plt.show()
 
 """
@@ -1043,7 +1014,7 @@ def transform_uni_length(X):
     X_uni_row = normalize(X)
     return X_uni_row
 
-def transform_row_normalize(X):
+def transform_row_standardize(X):
     X_std = X.std(1)
     X_std[X_std == 0] = 1
     X_z_score_row = (X - X.mean(1).reshape(-1,1)) / X_std.reshape(-1,1)
@@ -1082,82 +1053,85 @@ def bm25(X, k=1.5, b=0.75):
     return bm25
 
 def experiment_table():
-    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
-               EvaluationMetric("features", metric_n_features, metric_type="custom")]
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
     datasets = [EvaluationDataset("Synth", load_synth_data),
                 EvaluationDataset("Wholesales", load_wholesale_customers),
-                EvaluationDataset("SportArticles", load_sport_articles),
+                EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
                 EvaluationDataset("WebKB", load_webkb),
-                EvaluationDataset("Newsgroups", load_newsgroups),
-                EvaluationDataset("GeneData", load_gene_expression_cancer_rna_seq)]
+                EvaluationDataset("Reuters", load_reuters21578),
+                EvaluationDataset("20NewsG", load_newsgroups),
+                EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
     algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("PoissonL", PoissonL, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("PoissonC", PoissonC, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("SKM", SphericalKMeans, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("KM", KMeans, params={"n_clusters":None, "n_init":10}),
-                EvaluationAlgorithm("ZS+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_row_normalize),
+                EvaluationAlgorithm("STD+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_row_standardize),
                 EvaluationAlgorithm("MM+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_row_min_max),
                 EvaluationAlgorithm("RF+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rf),
                 EvaluationAlgorithm("RCA+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rca)]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_table.csv", save_intermediate_results=True, random_state=1)
     df_results
 
-def experiment_tfidf():
-    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari)]
-    datasets = [EvaluationDataset("WebKB+tfidf", load_webkb, data_loader_params={"use_tfidf":True}),
-                EvaluationDataset("Newsgroups+tfidf", load_newsgroups, data_loader_params={"use_tfidf":True}),
-                EvaluationDataset("WebKB+bm25", load_webkb, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
-                EvaluationDataset("Newsgroups+bm25", load_newsgroups, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25)]
-    algorithms =[EvaluationAlgorithm("KM", KMeans, params={"n_clusters":None, "n_init":10})]
-    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_tfidf.csv", save_intermediate_results=True, random_state=1)
+def experiment_text_data():
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
+    datasets = [EvaluationDataset("WebKB+TF-IDF", load_webkb, data_loader_params={"use_tfidf":True}),
+                EvaluationDataset("Reuters+TF-IDF", load_reuters21578, data_loader_params={"use_tfidf":True}),
+                EvaluationDataset("Newsgroups+TF-IDF", load_newsgroups, data_loader_params={"use_tfidf":True}),
+                EvaluationDataset("WebKB+BM25", load_webkb, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
+                EvaluationDataset("Reuters+BM25", load_reuters21578, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
+                EvaluationDataset("Newsgroups+BM25", load_newsgroups, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25)]
+    algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
+                EvaluationAlgorithm("KM", KMeans, params={"n_clusters":None, "n_init":10}),
+                EvaluationAlgorithm("SKM", SphericalKMeans, params={"n_clusters":None, "n_init":10})]
+    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_text_data.csv", save_intermediate_results=True, random_state=1)
     df_results
 
 def experiment_ablations():
-    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
-               EvaluationMetric("features", metric_n_features, metric_type="custom")]
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
     datasets = [EvaluationDataset("Synth", load_synth_data),
                 EvaluationDataset("Wholesales", load_wholesale_customers),
-                EvaluationDataset("SportArticles", load_sport_articles),
+                EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
                 EvaluationDataset("WebKB", load_webkb),
-                EvaluationDataset("Newsgroups", load_newsgroups),
-                EvaluationDataset("GeneData", load_gene_expression_cancer_rna_seq)]
+                EvaluationDataset("Reuters", load_reuters21578),
+                EvaluationDataset("20NewsG", load_newsgroups),
+                EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
     algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("3CPO_wo_c_minus", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_minus":True}),
                 EvaluationAlgorithm("3CPO_wo_c_zero", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_zero":True}),
                 EvaluationAlgorithm("3CPO_wo_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"none"}),
                 EvaluationAlgorithm("3CPO_w_bic_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"bic"})]
-    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablation.csv", save_intermediate_results=True, random_state=1)
+    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablations.csv", save_intermediate_results=True, random_state=1)
     df_results
 
-def experiment_ablations_initialization():
-    metrics = [EvaluationMetric("acc", acc), EvaluationMetric("nmi", nmi), EvaluationMetric("ari", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
-               EvaluationMetric("features", metric_n_features, metric_type="custom")]
+def experiment_initializations():
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
     datasets = [EvaluationDataset("Synth", load_synth_data),
                 EvaluationDataset("Wholesales", load_wholesale_customers),
-                EvaluationDataset("SportArticles", load_sport_articles),
+                EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
                 EvaluationDataset("WebKB", load_webkb),
-                EvaluationDataset("Newsgroups", load_newsgroups),
-                EvaluationDataset("GeneData", load_gene_expression_cancer_rna_seq)]
-    algorithms =[#EvaluationAlgorithm("3CPO_pkmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "pkmeans++", "init_strat_columns": "random"}),
-                 #EvaluationAlgorithm("3CPO_pkmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "pkmeans++", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("3CPO_random_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("3CPO_random_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("3CPO_kmeans_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("3CPO_kmeans_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans", "init_strat_columns": "default"}),
-                 #EvaluationAlgorithm("3CPO_kmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++", "init_strat_columns": "random"}),
-                 #EvaluationAlgorithm("3CPO_kmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++", "init_strat_columns": "default"}),
-                 EvaluationAlgorithm("3CPO_rf+kmeans_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans", "init_strat_columns": "random"}),
-                 EvaluationAlgorithm("3CPO_rf+kmeans_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans", "init_strat_columns": "default"}),
-                 #EvaluationAlgorithm("3CPO_rf+kmeans++_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++", "init_strat_columns": "random"}),
-                 #EvaluationAlgorithm("3CPO_rf+kmeans++_default", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++", "init_strat_columns": "default"})
-                 ]
-    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablation_initialization.csv", save_intermediate_results=True, random_state=1)
+                EvaluationDataset("Reuters", load_reuters21578),
+                EvaluationDataset("20NewsG", load_newsgroups),
+                EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
+    algorithms =[EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
+                 EvaluationAlgorithm("3CPO_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random"}),
+                 EvaluationAlgorithm("3CPO_kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++"}),
+                 EvaluationAlgorithm("3CPO_kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans"}),
+                 EvaluationAlgorithm("3CPO_RF+kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++"}),
+                 EvaluationAlgorithm("3CPO_RF+kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans"})]
+    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_initializations.csv", save_intermediate_results=True, random_state=1)
     df_results
 
-def experiment_robustness_number_noise_columns(save_path=None):
+def experiment_robustness_amount_noise_columns(save_path=None):
+    if save_path is not None and "." not in save_path:
+        save_path += ".pdf"
     threecpo_results =[]
     poissonL_results = []
     poissonC_results = []
@@ -1169,7 +1143,7 @@ def experiment_robustness_number_noise_columns(save_path=None):
     rca_km_results = []
     for i in range(0, 51):
         noise_random = [15] * i
-        X, L = load_synth_data(return_X_y=True, noise_const=None, amount_jitter=0, max_noise_random=noise_random, random_state=1)
+        X, L = load_synth_data(noise_const=None, amount_jitter=0, max_noise_random=noise_random, random_state=1)
         print("Iteration", i, X.shape)
         # 3CPO
         threeCPO = ThreeCPO(3, n_init=10, random_state=1)
@@ -1193,7 +1167,7 @@ def experiment_robustness_number_noise_columns(save_path=None):
         km_results.append([acc(L, km.labels_), nmi(L, km.labels_), ari(L, km.labels_)])
         # STD-KM
         std_km = KMeans(3, n_init=10, random_state=1)
-        std_km.fit(transform_row_normalize(X))
+        std_km.fit(transform_row_standardize(X))
         std_km_results.append([acc(L, std_km.labels_), nmi(L, std_km.labels_), ari(L, std_km.labels_)])
         # MM-KM
         mm_km = KMeans(3, n_init=10, random_state=1)
@@ -1225,10 +1199,12 @@ def experiment_robustness_number_noise_columns(save_path=None):
         plt.xticks(fontsize=15)
         plt.yticks(fontsize=15)
         if save_path is not None:
-            plt.savefig(save_path + metric, bbox_inches='tight')
+            plt.savefig(save_path.split(".")[0] + "_" + metric + "." + save_path.split(".")[1], bbox_inches='tight')
         plt.show()
 
 def experiment_robustness_maximum_noise_value(save_path=None):
+    if save_path is not None and "." not in save_path:
+        save_path += ".pdf"
     threecpo_results =[]
     poissonL_results = []
     poissonC_results = []
@@ -1241,7 +1217,7 @@ def experiment_robustness_maximum_noise_value(save_path=None):
     step_size = 2
     for i in range(0, 101, step_size):
         noise_random = [i]
-        X, L = load_synth_data(return_X_y=True, noise_const=None, amount_jitter=0, max_noise_random=noise_random, random_state=1)
+        X, L = load_synth_data(noise_const=None, amount_jitter=0, max_noise_random=noise_random, random_state=1)
         print("Iteration", i, X.shape)
         # 3CPO
         threeCPO = ThreeCPO(3, n_init=10, random_state=1)
@@ -1265,7 +1241,7 @@ def experiment_robustness_maximum_noise_value(save_path=None):
         km_results.append([acc(L, km.labels_), nmi(L, km.labels_), ari(L, km.labels_)])
         # STD-KM
         std_km = KMeans(3, n_init=10, random_state=1)
-        std_km.fit(transform_row_normalize(X))
+        std_km.fit(transform_row_standardize(X))
         std_km_results.append([acc(L, std_km.labels_), nmi(L, std_km.labels_), ari(L, std_km.labels_)])
         # MM-KM
         mm_km = KMeans(3, n_init=10, random_state=1)
@@ -1297,19 +1273,18 @@ def experiment_robustness_maximum_noise_value(save_path=None):
         plt.xticks(fontsize=15)
         plt.yticks(fontsize=15)
         if save_path is not None:
-            plt.savefig(save_path + metric, bbox_inches='tight')
+            plt.savefig(save_path.split(".")[0] + "_" + metric + "." + save_path.split(".")[1], bbox_inches='tight')
         plt.show()
 
 
-def experiment_estiamte_k(X, L, k_max=30, n_init=10, save_path=None):
+def experiment_estimate_k(X, L, k_max=30, n_init=10, save_path=None):
     rewards = []
     best_reward = -np.inf
-    best_k = None
     best_3cpo = None
     k_max = k_max + 1
     for k in range(2,k_max):
         print("run with k =", k)
-        threeCPO = ThreeCPO(k, n_init=n_init, random_state=1)
+        threeCPO = ThreeCPO(k, n_init=n_init)
         threeCPO.fit(X)
         print("identified k", np.unique(threeCPO.labels_).shape[0],  " / Columns", threeCPO.c_one_.sum(), threeCPO.c_zero_.sum(), threeCPO.c_minus_.sum())
         print("ARI", ari(L, threeCPO.labels_))
@@ -1320,8 +1295,8 @@ def experiment_estiamte_k(X, L, k_max=30, n_init=10, save_path=None):
         rewards.append(my_reward)
         if my_reward > best_reward:
             best_reward = my_reward
-            best_k = k
             best_3cpo = threeCPO
+    best_k = best_3cpo.n_clusters
     print("best k", best_k)
     min_reward = np.min(rewards)
     plt.plot(range(2,k_max), rewards)
@@ -1336,12 +1311,12 @@ def experiment_estiamte_k(X, L, k_max=30, n_init=10, save_path=None):
     plt.show()
     return best_k, best_3cpo
 
-def experiment_runtime(save_path=None):
+def experiment_runtime_rows(save_path=None):
     threecpo_results = []
     poissonL_results = []
     poissonC_results = []
     for i in range(1, 51):
-        X, L = load_synth_data(size = i*1000, return_X_y=True, random_state=1)
+        X, L = load_synth_data(size = i*1000, random_state=1)
         print("Iteration", i, X.shape)
         # kPoisson
         a = time.time()
@@ -1375,222 +1350,97 @@ def experiment_runtime(save_path=None):
         plt.savefig(save_path, bbox_inches='tight')
     plt.show()
 
+def experiment_runtime_columns(save_path=None):
+    threecpo_results = []
+    poissonL_results = []
+    poissonC_results = []
+    dims = []
+    for i in range(0, 201):
+        cluster_1 = [2,3,4,1] + [2] * i
+        cluster_2 = [4,1,4,1] + [2] * i
+        cluster_3 = [3,2,4,1] + [2] * i
+        X, L = load_synth_data(size=1000, cluster_proportions=(cluster_1, cluster_2, cluster_3), random_state=1)
+        print("Iteration", i, X.shape)
+        dims.append(X.shape[1])
+        # kPoisson
+        a = time.time()
+        threeCPO = ThreeCPO(3, n_init=10, random_state=1)
+        threeCPO.fit(X)
+        b = time.time()
+        threecpo_results.append(b-a)
+        # PoissonL
+        a = time.time()
+        poissonL = PoissonL(3, n_init=10, random_state=1)
+        poissonL.fit(X)
+        b = time.time()
+        poissonL_results.append(b-a)
+        # PoissonC
+        a = time.time()
+        poissonC = PoissonC(3, n_init=10, random_state=1)
+        poissonC.fit(X)
+        b = time.time()
+        poissonC_results.append(b-a)    
+    
+    plt.plot(np.arange(len(threecpo_results)), np.array(threecpo_results), label="3CPO")
+    plt.plot(np.arange(len(poissonL_results)), np.array(poissonL_results), label="PoissonL")
+    plt.plot(np.arange(len(poissonC_results)), np.array(poissonC_results), label="PoissonC")
+    #plt.legend(loc="lower right", fontsize=12)
+    #plt.ylim([-0.1,1.1])
+    plt.xlabel("# Columns", fontsize=15)
+    plt.ylabel("Runtime (s)", fontsize=15)
+    plt.xticks(fontsize=15)
+    plt.yticks(fontsize=15)
+    if save_path is not None:
+        plt.savefig(save_path, bbox_inches='tight')
+    plt.show()
+
 """
 ========
 Datasets
 ========
 """
 
-class _StemmedCountVectorizer(CountVectorizer):
-    """
-    Helper class to apply the stemming when counting words in a corpus. Combines the sklearn CountVectorizer with the nltk SnowballStemmer.
-    See: https://stackoverflow.com/questions/36182502/add-stemming-support-to-countvectorizer-sklearn
-    """
 
-    def build_analyzer(self):
-        stemmer = SnowballStemmer('english')
-        analyzer = super(_StemmedCountVectorizer, self).build_analyzer()
-        stemmed_words = lambda doc: (stemmer.stem(word) for word in analyzer(doc))
-        return stemmed_words
+def load_optdigits(downloads_path: str = None):
+    data, labels = load_optdigits_clustpy(return_X_y=True, downloads_path=downloads_path)
+    return data, labels
 
 
-def _transform_text_data(data: np.ndarray, use_tfidf: bool, use_stemming: bool, use_stop_words: bool, max_df: float | int, 
-                         min_df: float | int, max_features: int, min_variance : float, sublinear_tf: bool, 
-                         data_all: np.ndarray = None) -> np.ndarray:
-    if data_all is None:
-        data_all = data
-    # Create count matrix
-    if use_stemming:
-        vectorizer = _StemmedCountVectorizer(dtype=np.float64, stop_words="english" if use_stop_words else None, min_df=min_df, max_df=max_df, max_features=max_features)
-    else:
-        vectorizer = CountVectorizer(dtype=np.float64, stop_words="english" if use_stop_words else None, min_df=min_df, max_df=max_df, max_features=max_features)
-    data_sparse_all = vectorizer.fit_transform(data_all)
-    data_sparse = vectorizer.transform(data)
-    # (Optional) Check for variance threshold
-    if min_variance != 0:
-        selector = VarianceThreshold(min_variance)
-        data_sparse_all = selector.fit_transform(data_sparse_all)
-        data_sparse = selector.transform(data_sparse)
-    # (Optional) Apply tf-idf
-    if use_tfidf:
-        tfidf = TfidfTransformer(sublinear_tf=sublinear_tf)
-        tfidf.fit(data_sparse_all)
-        data_sparse = tfidf.transform(data_sparse)
-    data = np.asarray(data_sparse.todense())
-    return data
+def load_sport_articles(downloads_path: str = None):
+    data, labels = load_sport_articles_clustpy(return_X_y=True, downloads_path=downloads_path)
+    return data, labels
 
-def load_gene_expression_cancer_rna_seq(return_X_y: bool = False, downloads_path: str = None):
-    directory = _get_download_dir(downloads_path) + "/GeneExpressionRNASEQ/"
-    filename = directory + "gene+expression+cancer+rna+seq.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/401/gene+expression+cancer+rna+seq.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-        with tarfile.open(directory + "TCGA-PANCAN-HiSeq-801x20531.tar.gz", "r:gz") as tar:
-            tar.extractall(directory)
-    # Load data and labels
-    data = np.genfromtxt(directory + "TCGA-PANCAN-HiSeq-801x20531/data.csv", delimiter=",")[1:,1:]
-    labels_raw = np.genfromtxt(directory + "TCGA-PANCAN-HiSeq-801x20531/labels.csv", delimiter=",", dtype=str)[1:,1]
-    LE = LabelEncoder()
-    labels = LE.fit_transform(labels_raw)
-    # Return values
+
+def load_gene_expression_cancer_rna_seq(downloads_path: str = None):
+    data, labels = load_gene_expression_cancer_rna_seq_clustpy(return_X_y=True, downloads_path=downloads_path)
     data = np.round(data, 0)
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="GeneExpressionCancerRNA-SEQ", data=data, target=labels)
+    return data, labels
 
 
-def load_sport_articles(return_X_y: bool = False, downloads_path: str = None):
-    directory = _get_download_dir(downloads_path) + "/SportArticles/"
-    filename = directory + "sports+articles+for+objectivity+analysis.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/450/sports+articles+for+objectivity+analysis.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-    # Parse excel file (can not be read by Pandas)
-    data = np.zeros((1000, 55), dtype=int)
-    labels = np.zeros(1000, dtype=np.int32)
-    row = -2 # first row is the header and should be skipped
-    column = 0
-    with open(directory + "features.xls", "r") as f:
-        for _, line in enumerate(f.readlines()):
-            if "</Table>" in line:
-                # Next table is not relevant for the data
-                break
-            if "<Row ss" in line:
-                # Next row starts
-                column = 0
-                row += 1
-            if row >= 0 and "<Cell>" in line:
-                if column == 2:
-                    assert "objective" in line or "subjective" in line
-                    labels[row] = 0 if "objective" in line else 1
-                if column > 3 and column < 59:
-                    data[row, column - 4] = int(line.split('"Number">')[1].split('</Data>')[0])
-                column += 1
-    # Return values
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="SportArticles", data=data, target=labels)
-
-
-def load_wholesale_customers(return_X_y: bool = False, downloads_path: str = None):
-    directory = _get_download_dir(downloads_path) + "/WholeCustomers/"
-    filename = directory + "wholesale+customers.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/292/wholesale+customers.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-    wholesale = np.genfromtxt(directory + "Wholesale customers data.csv", delimiter=",", skip_header=True)
-    labels = wholesale[:,0] - 1
-    data = wholesale[:,2:]
-    # Return values
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="WholesaleCustomers", data=data, target=labels)
-    
-def load_newsgroups(subset: str = "all", use_tfidf: bool = False, use_stemming: bool = True, use_stop_words: bool = True, 
-                    max_df: float | int = 1., min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0., 
-                    sublinear_tf: bool = False, return_X_y: bool = False) -> Bunch:
-    newsgroups = fetch_20newsgroups(subset=subset, remove=('headers', 'footers', 'quotes'))
-    data_raw = newsgroups.data
-    # Get all data so that transformations can be applied to all possible subsets
-    data_all = fetch_20newsgroups(subset="all", remove=('headers', 'footers', 'quotes')).data if subset != "all" else data_raw
-    data = _transform_text_data(data_raw, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
-                                sublinear_tf, data_all)
-    labels = newsgroups.target
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="20Newsgroups", data=data, target=labels)
-    
-def load_webkb(use_universities: tuple = None,
-               use_categories: tuple = ("student", "staff", "project", "faculty", "department", "course"), use_tfidf: bool = False, 
-               use_stemming: bool = True, use_stop_words: bool = True, max_df: float | int = 1., 
-               min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0, 
-               sublinear_tf: bool = False, remove_headers: bool = True, return_X_y: bool = False, 
-               downloads_path: str = None) -> Bunch:
-    possible_universities = ["misc", "wisconsin", "washington", "texas", "cornell"]
-    possible_categories = ["student", "staff", "project", "other", "faculty", "department", "course"]
-    if use_universities is None:
-        use_universities = possible_universities.copy()
-    assert all([uni in possible_universities for uni in use_universities])
-    if use_categories is None:
-        use_categories = possible_categories.copy()
-    assert all([cat in possible_categories for cat in use_categories])
-    # Check if data is already downloaded
-    directory = _get_download_dir(downloads_path) + "/WebKB/"
-    filename = directory + "webkb-data.gtar.gz"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("http://www.cs.cmu.edu/afs/cs.cmu.edu/project/theo-20/www/data/webkb-data.gtar.gz",
-                       filename)
-        # Unpack zipfile
-        with tarfile.open(filename, "r:gz") as tar:
-            for obj in tar.getmembers():
-                if obj.isdir():
-                    # Create Directory
-                    tar.extract(obj, directory)
-                else:
-                    # Can not handle filenames with special characters. Therefore, rename files
-                    new_name = obj.name.replace("~", "_").replace(".", "_").replace("^", "_").replace(":", "_").replace(
-                        "\r", "")
-                    # Get file content
-                    f = tar.extractfile(obj)
-                    lines = f.readlines()
-                    # Write file
-                    with open(directory + new_name, "wb") as output:
-                        for line in lines:
-                            output.write(line)
-    texts = []
-    labels = np.empty((0, 2), dtype=np.int32)
-    hmtl_tags = re.compile(r'<[^>]+>')
-    head_tags = re.compile(r'MIME-Version:[:,./\-\w\s]+<html>')
-    number_tags = re.compile(r'\d*')
-    # Read files
-    for i, category in enumerate(use_categories):
-        for j, univerity in enumerate(use_universities):
-            inner_directory = "{0}webkb/{1}/{2}/".format(directory, category, univerity)
-            files = os.listdir(inner_directory)
-            for file in files:
-                with open(inner_directory + file, "r", encoding='latin-1') as f:
-                    lines = f.read()
-                    if remove_headers:
-                        # Remove header
-                        lines = head_tags.sub('', lines)
-                    # Remove HTML tags
-                    lines = hmtl_tags.sub('', lines)
-                    lines = number_tags.sub('', lines)
-                    texts.append(lines)
-                    labels = np.r_[labels, [[i, j]]]
-    # Transform raw data
-    data = _transform_text_data(texts, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
-                                sublinear_tf)
-    # Return values
+def load_wholesale_customers(downloads_path: str = None):
+    data, labels = load_wholesale_customers_clustpy(return_X_y=True, downloads_path=downloads_path)
     labels = labels[:, 0]
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="WebKB", data=data, target=labels, classes=[use_categories, use_universities])
+    return data, labels
+    
+
+def load_newsgroups(use_tfidf: bool = False) -> Bunch:
+    data, labels = load_newsgroups_clustpy(use_tfidf=use_tfidf, max_features=2000, return_X_y=True)
+    return data, labels
+
+
+def load_webkb(use_tfidf: bool = False, downloads_path: str = None) -> Bunch:
+    data, labels = load_webkb_clustpy(use_tfidf=use_tfidf, use_universities=None, use_categories=("student", "staff", "project", "faculty", "department", "course"), min_df=1, max_features=2000, min_variance=0, return_X_y=True, downloads_path=downloads_path)
+    labels = labels[:, 0]
+    return data, labels
+
+
+def load_reuters21578(use_tfidf: bool = False, downloads_path: str = None) -> Bunch:
+    data, labels = load_reuters21578_clustpy(use_tfidf=use_tfidf, max_features=2000, return_X_y=True, downloads_path=downloads_path)
+    return data, labels
+
 
 def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2,4,1)], max_cluster_random = 30, max_noise_random=15, 
-                    noise_const=20, max_jitter=5, amount_jitter=.2, random_state = 42, return_X_y: bool = False):
+                    noise_const=20, max_jitter=5, amount_jitter=.2, random_state = 42):
     random_state = check_random_state(random_state)
     n_clusters = len(cluster_proportions)
     n_cluster_features = len(cluster_proportions[0])
@@ -1621,150 +1471,9 @@ def load_synth_data(size=1000, cluster_proportions = [(2,3,4,1), (4,1,4,1), (3,2
     random_state.shuffle(random_order)
     data = data[random_order]
     labels = labels[random_order]
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="Synth", data=data, target=labels)
+    # Return data
+    return data, labels
 
-def load_reuters21578(subset: str = "all", categories: tuple = ("grain", "money-fx", "earn", "acq", "crude"),
-               use_tfidf: bool = True, use_stemming: bool = True, use_stop_words: bool = True, max_df: float | int = 1., 
-               min_df: float | int = 1, max_features: int = 2000, min_variance : float = 0., 
-               sublinear_tf: bool = False, return_X_y: bool = False, downloads_path: str = None) -> Bunch:
-    subset = subset.lower()
-    assert subset in ["all", "train",
-                      "test", "test-cgi", "train-cgi"], "subset must match 'all', 'train', 'test', 'train-cgi' or 'test-cgi'. Your input {0}".format(subset)
-    # Check if data is already downloaded
-    directory = _get_download_dir(downloads_path) + "/Reuters21578/"
-    filename = directory + "reuters+21578+text+categorization+collection.zip"
-    if not os.path.isfile(filename):
-        if not os.path.isdir(directory):
-            os.mkdir(directory)
-        _download_file("https://archive.ics.uci.edu/static/public/137/reuters+21578+text+categorization+collection.zip",
-                       filename)
-        # Unpack zipfile
-        with zipfile.ZipFile(filename, 'r') as zipf:
-            zipf.extractall(directory)
-        with tarfile.open(directory + "reuters21578.tar.gz", "r:gz") as tar:
-            tar.extractall(directory)
-    # Load actual articles into arrays
-    all_topics = []
-    all_bodies = []
-    all_lewis_splits = []
-    all_cgi_splits = []
-    for file in os.listdir(directory):
-        if file.endswith(".sgm"):
-            in_body = False
-            with open(directory + file, "rb") as f:
-                for line in f.readlines():
-                    # Needed so that reut2-017.sgm is not crashing due to encoding
-                    line = line.decode('utf-8','ignore')
-                    # New entry starts
-                    if line.startswith("<REUTERS"):
-                        in_body = False
-                        body = ""
-                        topics = []
-                        lewis_split = line.split("LEWISSPLIT=\"")[1].split("\" CGISPLIT=")[0]
-                        cgi_split = line.split("CGISPLIT=\"")[1].split("\" OLDID=")[0]
-                        if "CSECS" in cgi_split:
-                            # 4 entries have an additional CSECS tag that should be removed
-                            cgi_split = cgi_split.split("\" CSECS=")[0]
-                        text_id = line.split("NEWID=\"")[1].split("\">")[0]
-                    # Extract topics
-                    if line.startswith("<TOPICS>"):
-                        topics_remaining = line
-                        while "<D>" in topics_remaining:
-                            topics_remaining = topics_remaining.split("<D>", 1)[1]
-                            topics.append(topics_remaining.split("</D>")[0])
-                    if line.startswith("<TEXT TYPE=\"UNPROC\""):
-                        in_body = True
-                    # Add title to text/body
-                    if "<TITLE>" in line:
-                        body += line.split("<TITLE>")[1].split("</TITLE>")[0] + ". "
-                    # New body starts. All following lines are part of the body
-                    if "<BODY>" in line:
-                        body += line.split("<BODY>")[1].replace("\n", " ")
-                        in_body = True
-                    elif in_body and line != " Reuter\n":
-                        # Check if body part is ending
-                        if "</BODY>" in line or "</TEXT>" in line:
-                            in_body = False
-                        else:
-                            body += line.replace("\n", " ")
-                    # Entry ends
-                    if line.startswith("</REUTERS>"):
-                        assert len(body) > 1, f"body empty in {file}, text id = {text_id}"
-                        assert len(lewis_split) > 1, f"lewis split empty in {file}, text id = {text_id}"
-                        assert len(cgi_split) > 1, f"cgi split empty in {file}, text id = {text_id}"
-                        all_bodies.append(body)
-                        all_lewis_splits.append(lewis_split)
-                        all_cgi_splits.append(cgi_split)
-                        all_topics.append(topics)
-    assert len(all_bodies) == 21578, "number of articles is not correct. Should be 21578 but is {0}".format(len(all_bodies))
-    # Filter documents to receive only articles with a single relevant category
-    for i in range(len(all_topics)-1, -1, -1):
-        hits = 0
-        new_topic = None
-        for t in all_topics[i]:
-            if categories is None or t in categories:
-                hits += 1
-                new_topic = t
-        if hits != 1:
-            del all_bodies[i]
-            del all_lewis_splits[i]
-            del all_cgi_splits[i]
-            del all_topics[i]
-        else:
-            all_topics[i] = new_topic
-    # Transform raw data
-    data = _transform_text_data(all_bodies, use_tfidf, use_stemming, use_stop_words, max_df, min_df, max_features, min_variance, 
-                                sublinear_tf)
-    # Get labels
-    LE = LabelEncoder()
-    labels = LE.fit_transform(all_topics)
-    # Select subset
-    if subset != "all":
-        if subset == "train":
-            relevant = np.array(all_lewis_splits) == "TRAIN"
-        elif subset == "test":
-            relevant = np.array(all_lewis_splits) == "TEST"
-        elif subset == "train-cgi":
-            relevant = np.array(all_cgi_splits) == "TRAINING-SET"
-        elif subset == "test-cgi":
-            relevant = np.array(all_cgi_splits) == "PUBLISHED-TESTSET"
-        data = data[relevant]
-        labels = labels[relevant]
-    # Return values
-    if return_X_y:
-        return data, labels
-    else:
-        return Bunch(dataset_name="Reuters21578", data=data, target=labels, classes=categories)
 
 if __name__ == "__main__":
-    experiment_ablations()
-
-    exit()
-
-    from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
-    from clustpy.metrics import unsupervised_clustering_accuracy as acc
-    import matplotlib.pyplot as plt
-    X, L = load_newsgroups(return_X_y=True)
-
-    n_clusters = np.unique(L).shape[0]
-
-    tcpo = ThreeCPO(n_clusters, n_init=10, init_strat= "kmeans", init_strat_columns= "default", track_reward=False, column_bias_type="mdl")
-    tcpo.fit(X)
-
-    print(tcpo.n_iter_, tcpo.n_c_minus_changes_, tcpo.n_c_zero_changes_)
-    print("Reward", tcpo.reward_)
-    print("features", tcpo.c_one_.sum(), "/", X.shape[1])
-    print("NMI", nmi(L, tcpo.labels_))
-    print("ARI", ari(L, tcpo.labels_))
-    print("ACC", acc(L, tcpo.labels_))
-
-    tcpo.plot_reward()
-    tcpo.plot_reward(False)
-
-    #plt.plot(np.arange(len(tcpo.all_rewards))/ 3 , tcpo.all_rewards)
-    #plt.xlabel("iteration")
-    #plt.ylabel("reward")
-    #plt.show()
+    pass
