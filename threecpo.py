@@ -79,6 +79,8 @@ def poisson_seeding(X: np.ndarray, n_clusters: int, random_state: np.random.Rand
         else:
             distance_closest_row = np.minimum(distance_closest_row, np.abs(X[:, 0] - selected_rows[i - 1]))
         squared_distances = distance_closest_row ** 2
+        if squared_distances.max() == 0:
+            squared_distances += 1e-10
         probs = squared_distances / squared_distances.sum()
         new_row_id = random_state.choice(X.shape[0], p=probs)
         selected_rows[i] = X[new_row_id]
@@ -1003,22 +1005,26 @@ def metric_n_iter(X, labels_true, labels_pred, algorithm_obj):
         return algorithm_obj.n_iter_
     else:
         return -1
-    
+
+
 def metric_n_features(X, labels_true, labels_pred, algorithm_obj):
     if hasattr(algorithm_obj, "c_one_"):
         return algorithm_obj.c_one_.sum()
     else:
         return -1
 
+
 def transform_uni_length(X):
     X_uni_row = normalize(X)
     return X_uni_row
+
 
 def transform_row_standardize(X):
     X_std = X.std(1)
     X_std[X_std == 0] = 1
     X_z_score_row = (X - X.mean(1).reshape(-1,1)) / X_std.reshape(-1,1)
     return X_z_score_row
+
 
 def transform_row_min_max(X):
     X_min = X.min(1)
@@ -1027,11 +1033,13 @@ def transform_row_min_max(X):
     X_min_max_row = (X - X_min.reshape(-1,1)) / X_range.reshape(-1,1)
     return X_min_max_row
 
+
 def transform_rf(X):
     X_row_sums = X.sum(axis=1)
     X_row_sums[X_row_sums == 0] = 1
     X_rf = X / X_row_sums.reshape(-1, 1)
     return X_rf
+
 
 def transform_rca(X):
     X = X.astype(float)
@@ -1043,6 +1051,7 @@ def transform_rca(X):
     X_rca = (X * X_total_sums) / matrix_prod
     return X_rca
 
+
 def bm25(X, k=1.5, b=0.75):
     tfidf_trans = TfidfTransformer(smooth_idf=False)
     tfidf_trans.fit(X)
@@ -1051,6 +1060,7 @@ def bm25(X, k=1.5, b=0.75):
     bm25 = X * (k + 1) / (X + k * (1 - b + b * length_D.reshape((-1, 1)) / length_D.mean()))
     bm25 = bm25 * idf.reshape((1, -1))
     return bm25
+
 
 def experiment_table():
     metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
@@ -1073,22 +1083,22 @@ def experiment_table():
                 EvaluationAlgorithm("RF+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rf),
                 EvaluationAlgorithm("RCA+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rca)]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_table.csv", save_intermediate_results=True, random_state=1)
-    df_results
+    return df_results
+
 
 def experiment_text_data():
-    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
-               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari)]
     datasets = [EvaluationDataset("WebKB+TF-IDF", load_webkb, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("Reuters+TF-IDF", load_reuters21578, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("Newsgroups+TF-IDF", load_newsgroups, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("WebKB+BM25", load_webkb, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
                 EvaluationDataset("Reuters+BM25", load_reuters21578, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
                 EvaluationDataset("Newsgroups+BM25", load_newsgroups, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25)]
-    algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
-                EvaluationAlgorithm("KM", KMeans, params={"n_clusters":None, "n_init":10}),
+    algorithms =[EvaluationAlgorithm("KM", KMeans, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("SKM", SphericalKMeans, params={"n_clusters":None, "n_init":10})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_text_data.csv", save_intermediate_results=True, random_state=1)
-    df_results
+    return df_results
+
 
 def experiment_ablations():
     metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
@@ -1101,13 +1111,14 @@ def experiment_ablations():
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
-    algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
+    algorithms =[#EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("3CPO_wo_c_minus", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_minus":True}),
                 EvaluationAlgorithm("3CPO_wo_c_zero", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_zero":True}),
                 EvaluationAlgorithm("3CPO_wo_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"none"}),
                 EvaluationAlgorithm("3CPO_w_bic_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"bic"})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablations.csv", save_intermediate_results=True, random_state=1)
-    df_results
+    return df_results
+
 
 def experiment_initializations():
     metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
@@ -1120,14 +1131,15 @@ def experiment_initializations():
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
-    algorithms =[EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
+    algorithms =[#EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
                  EvaluationAlgorithm("3CPO_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random"}),
                  EvaluationAlgorithm("3CPO_kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++"}),
                  EvaluationAlgorithm("3CPO_kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans"}),
                  EvaluationAlgorithm("3CPO_RF+kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++"}),
                  EvaluationAlgorithm("3CPO_RF+kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans"})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_initializations.csv", save_intermediate_results=True, random_state=1)
-    df_results
+    return df_results
+
 
 def experiment_robustness_amount_noise_columns(save_path=None):
     if save_path is not None and "." not in save_path:
@@ -1201,6 +1213,8 @@ def experiment_robustness_amount_noise_columns(save_path=None):
         if save_path is not None:
             plt.savefig(save_path.split(".")[0] + "_" + metric + "." + save_path.split(".")[1], bbox_inches='tight')
         plt.show()
+    return threecpo_results, poissonL_results, poissonC_results, skm_results, km_results, std_km_results, mm_km_results, rf_km_results, rca_km_results
+
 
 def experiment_robustness_maximum_noise_value(save_path=None):
     if save_path is not None and "." not in save_path:
@@ -1275,6 +1289,7 @@ def experiment_robustness_maximum_noise_value(save_path=None):
         if save_path is not None:
             plt.savefig(save_path.split(".")[0] + "_" + metric + "." + save_path.split(".")[1], bbox_inches='tight')
         plt.show()
+    return threecpo_results, poissonL_results, poissonC_results, skm_results, km_results, std_km_results, mm_km_results, rf_km_results, rca_km_results
 
 
 def experiment_estimate_k(X, L, k_max=30, n_init=10, save_path=None):
@@ -1311,6 +1326,7 @@ def experiment_estimate_k(X, L, k_max=30, n_init=10, save_path=None):
     plt.show()
     return best_k, best_3cpo
 
+
 def experiment_runtime_rows(save_path=None):
     threecpo_results = []
     poissonL_results = []
@@ -1318,7 +1334,7 @@ def experiment_runtime_rows(save_path=None):
     for i in range(1, 51):
         X, L = load_synth_data(size = i*1000, random_state=1)
         print("Iteration", i, X.shape)
-        # kPoisson
+        # 3CPO
         a = time.time()
         threeCPO = ThreeCPO(3, n_init=10, random_state=1)
         threeCPO.fit(X)
@@ -1349,6 +1365,8 @@ def experiment_runtime_rows(save_path=None):
     if save_path is not None:
         plt.savefig(save_path, bbox_inches='tight')
     plt.show()
+    return threecpo_results, poissonL_results, poissonC_results
+
 
 def experiment_runtime_columns(save_path=None):
     threecpo_results = []
@@ -1362,7 +1380,7 @@ def experiment_runtime_columns(save_path=None):
         X, L = load_synth_data(size=1000, cluster_proportions=(cluster_1, cluster_2, cluster_3), random_state=1)
         print("Iteration", i, X.shape)
         dims.append(X.shape[1])
-        # kPoisson
+        # 3CPO
         a = time.time()
         threeCPO = ThreeCPO(3, n_init=10, random_state=1)
         threeCPO.fit(X)
@@ -1393,13 +1411,13 @@ def experiment_runtime_columns(save_path=None):
     if save_path is not None:
         plt.savefig(save_path, bbox_inches='tight')
     plt.show()
+    return threecpo_results, poissonL_results, poissonC_results
 
 """
 ========
 Datasets
 ========
 """
-
 
 def load_optdigits(downloads_path: str = None):
     data, labels = load_optdigits_clustpy(return_X_y=True, downloads_path=downloads_path)
