@@ -7,7 +7,6 @@ from sklearn.metrics.pairwise import pairwise_distances_argmin_min
 from sklearn.base import BaseEstimator, ClusterMixin
 from sklearn.preprocessing import normalize
 from clustpy.utils import EvaluationAlgorithm, EvaluationDataset, EvaluationMetric, evaluate_multiple_datasets
-from clustpy.metrics import unsupervised_clustering_accuracy as acc
 from sklearn.metrics import normalized_mutual_info_score as nmi, adjusted_rand_score as ari
 from clustpy.data import load_optdigits as load_optdigits_clustpy, load_sport_articles as load_sport_articles_clustpy, \
         load_wholesale_customers as load_wholesale_customers_clustpy, \
@@ -16,6 +15,7 @@ from clustpy.data import load_optdigits as load_optdigits_clustpy, load_sport_ar
         load_webkb as load_webkb_clustpy
 import matplotlib.pyplot as plt
 import time
+from scipy.optimize import linear_sum_assignment
 
 """
 =================
@@ -23,14 +23,14 @@ Distance Function
 =================
 """
 
-def poisson_dist(x: np.ndarray, y: np.ndarray) -> float:
+def poisson_dist(X: np.ndarray, y: np.ndarray) -> float:
     """
     Calculate the Poisson-based distance between row x and row y.
 
     Parameters
     ----------
-    x : np.ndarray
-        The first row
+    X : np.ndarray
+        The first row or an array containing multiple 'first' rows
     y : np.ndarray
         The second row
 
@@ -39,13 +39,23 @@ def poisson_dist(x: np.ndarray, y: np.ndarray) -> float:
     dist : float
         The distance between the rows
     """
-    row_sum_x = x.sum()
+    assert y.ndim == 1
     row_sum_y = y.sum()
-    column_sums = x + y
-    N_xy = row_sum_x + row_sum_y
-    dist_x = x * np.log(N_xy * x / row_sum_x / column_sums)
-    dist_y = y * np.log(N_xy * y / row_sum_y / column_sums)
-    dist = max(0, dist_x.sum() + dist_y.sum()) # consider numerical issues
+    if X.ndim == 2:
+        assert X.shape[1] == y.shape[0]
+        row_sum_x = X.sum(1).reshape((-1, 1))
+        column_sums = X + y.reshape((1, -1))
+        N_xy = row_sum_x + row_sum_y
+        dist_x = (X * np.log(N_xy * X / row_sum_x / column_sums)).sum(1)
+        dist_y = (y * np.log(N_xy * y / row_sum_y / column_sums)).sum(1)
+    else:
+        assert X.shape == y.shape
+        row_sum_x = X.sum()
+        column_sums = X + y
+        N_xy = row_sum_x + row_sum_y
+        dist_x = (X * np.log(N_xy * X / row_sum_x / column_sums)).sum()
+        dist_y = (y * np.log(N_xy * y / row_sum_y / column_sums)).sum()
+    dist = np.maximum(0, dist_x + dist_y) # consider numerical issues
     return dist
 
 def poisson_seeding(X: np.ndarray, n_clusters: int, random_state: np.random.RandomState | int) -> np.ndarray:
@@ -75,7 +85,7 @@ def poisson_seeding(X: np.ndarray, n_clusters: int, random_state: np.random.Rand
     # Add new rows
     for i in range(1, n_clusters):
         if X.shape[1] > 1:
-            distance_closest_row = np.minimum(distance_closest_row, [poisson_dist(x, selected_rows[i - 1]) for x in X])
+            distance_closest_row = np.minimum(distance_closest_row, poisson_dist(X, selected_rows[i - 1]))
         else:
             distance_closest_row = np.minimum(distance_closest_row, np.abs(X[:, 0] - selected_rows[i - 1]))
         squared_distances = distance_closest_row ** 2
@@ -135,7 +145,6 @@ def initial_poisson_clustering_labels(X: np.ndarray, n_clusters: int, init_strat
         centers_poisson = poisson_seeding(X, n_clusters, random_state)
         labels, _ = pairwise_distances_argmin_min(X=X, Y=centers_poisson, metric=poisson_dist)
     return labels
-
 
 """
 =====================
@@ -279,7 +288,7 @@ def get_log_probs_poisson(X: np.ndarray, row_lambdas: np.ndarray, column_lambdas
     log_probs : np.ndarray
         The log probabilites with respect to the given clustering parameters
     """
-    assert not np.any(row_lambdas == 0) and not np.any(column_lambdas == 0) 
+    assert not np.any(row_lambdas == 0) and not np.any(column_lambdas == 0), f"row_lambdas: {row_lambdas}, column_lambdas: {column_lambdas}"
     column_lambdas_log = np.log(column_lambdas)
     mus = row_lambdas.reshape((-1,1)) @ column_lambdas.reshape((1,-1))
     log_probs = X * column_lambdas_log.reshape((1,-1)) - mus
@@ -409,8 +418,13 @@ class PoissonL(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        assignmnets_using_prob : bool
-            Are probabilities used to update cluster assignments (PoissonL) or Chi-squared (PoissonC)
+        y : np.ndarray
+            The labels
+
+        Returns
+        -------
+        self : PoissonL
+            This instance of the PoissonL/PoissonC algorithm
         """
         assert self.n_clusters < X.shape[0]
         assert np.all(X >= 0)
@@ -453,7 +467,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
         X = X.astype(float)
         X += 1e-10
         row_lambdas = X.sum(1)
-        labels = self.update_labels(X, self.column_lambdas_, row_lambdas)
+        labels = self.update_labels(X, row_lambdas, self.column_lambdas_)
         return labels
 
 class PoissonC(PoissonL):
@@ -482,26 +496,6 @@ class PoissonC(PoissonL):
             diffs_clust = (X - mus)**2 / mus
             diffs[:, clust] = diffs_clust.sum(1)
         labels = np.argmin(diffs, axis=1)
-        return labels
-
-    def predict(self, X: np.ndarray) -> np.ndarray:
-        """
-        Predict labels for the given data set using PoissonL.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            The data matrix
-
-        Returns
-        -------
-        self : np.ndarray
-            The predicted labels
-        """
-        X = X.astype(float)
-        X += 1e-10
-        row_lambdas = X.sum(1)
-        labels = self.update_labels(X, self.column_lambdas_, row_lambdas)
         return labels
 
 """
@@ -549,6 +543,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         The number of times the algorithm is executed using different seeds. Only the result with the best reward will be returned
     max_iter : int
         Maximum number of iterations during the optimization
+    outliers : bool
+        Indicate if outltiers should be identified
     init_strat : str
         The initialization strategy for the labels. Can be 'random', 'kmeans', 'kmeans++', 'rf+kmeans', 'rf+kmeans++', or 'poisson++'
     init_strat_columns : str
@@ -592,11 +588,12 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         Tuple containig build as follows: (reward after each operation, iteration of change in C_Minus, iteration of change in C_zero).
         Is None if track_reward is False
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, init_strat: str = "poisson++", init_strat_columns: str = "random", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, outliers: bool = False, init_strat: str = "poisson++", init_strat_columns: str = "random", column_bias_type: str = "mdl", ignore_c_minus: bool = False, 
                  ignore_c_zero: bool = False, track_reward: bool = False, random_state: np.random.RandomState | int = None):
         self.n_clusters = n_clusters
         self.n_init = n_init
         self.max_iter = max_iter
+        self.outliers = outliers
         self.init_strat = init_strat.lower()
         self.init_strat_columns = init_strat_columns.lower()
         self.column_bias_type = column_bias_type.lower()
@@ -605,7 +602,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         self.track_reward = track_reward
         self.random_state = check_random_state(random_state)
 
-    def init_column_partitions(self, X: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, init_strat_columns : str, random_state : np.random.RandomState | int) -> (np.ndarray, np.ndarray, np.ndarray):
+    def init_column_partitions(self, X: np.ndarray, column_sums: np.ndarray, reward_in_c_minus: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
         """
         Initialize the column partition into c_minus, c_zero and c_one.
 
@@ -613,93 +610,44 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        column_lambdas_zero : np.ndarray
-            The column lambdas in c_zero
+        column_sums : np.ndarray
+            The column sums
         reward_in_c_minus : np.ndarray
             The rewards in c_minus
-        init_strat_columns : str
-            The initialization strategy for the columns in c_minus. Can be 'random' or 'strategy'
-        random_state : np.random.RandomState | int
-            The random state
-
 
         Returns
         -------
         tuple : (np.ndarray, np.ndarray, np.ndarray)
             The partitions c_one, c_zero and c_minus
         """
-        assert init_strat_columns in ["strategy", "random"]
-        # Init selection for C_minus vs C_zero
+        assert self.init_strat_columns in ["strategy", "random"]
+        # Init selection for C_minus vs C_one
         if not self.ignore_c_minus:
-            if init_strat_columns == "strategy":
+            if self.init_strat_columns == "strategy":
                 row_sums = X.sum(1)
                 global_sum = row_sums.sum()
-                row_lambdas_adj = (-X + row_sums.reshape((-1,1))) / (global_sum - column_lambdas_zero.reshape((1,-1)))
+                row_sums_adj = (-X + row_sums.reshape((-1,1))) / (global_sum - column_sums.reshape((1,-1)))
                 # Calculate rewards
-                reward_in_c_zero = X*np.log(row_lambdas_adj) + X*np.log(column_lambdas_zero).reshape((1,-1)) - row_lambdas_adj * column_lambdas_zero.reshape((1,-1))
+                reward_in_c_zero = X*np.log(row_sums_adj) + X*np.log(column_sums).reshape((1,-1)) - row_sums_adj * column_sums.reshape((1,-1))
                 reward_in_c_zero = reward_in_c_zero.sum(0)
-                # Select column that have a higher reward in C_zero
-                c_zero = reward_in_c_zero > reward_in_c_minus
-                # Add random columns to C_zero
+                # Select column that have a higher reward in C_zero/C_one
+                c_one = reward_in_c_zero > reward_in_c_minus
+                # Add random columns to C_one
                 min_value = min(reward_in_c_minus.min(), reward_in_c_zero.min(), 0)
                 prob_random = (reward_in_c_zero + min_value) / (reward_in_c_minus + reward_in_c_zero + 2 * min_value)
-                c_zero[prob_random > self.random_state.rand(X.shape[1])] = True
-                if not np.any(c_zero):
+                c_one[prob_random > self.random_state.rand(X.shape[1])] = True
+                if not np.any(c_one):
                     # Set best value to True
-                    c_zero[np.argmax(reward_in_c_zero - reward_in_c_minus)] = True
+                    c_one[np.argmax(reward_in_c_zero - reward_in_c_minus)] = True
             else:
-                c_zero = np.zeros(X.shape[1], dtype=bool)
-                random_columns = random_state.rand(X.shape[1])
-                c_zero[random_columns >= min(0.5, random_columns.max())] = True
+                c_one = np.zeros(X.shape[1], dtype=bool)
+                random_columns = self.random_state.rand(X.shape[1])
+                c_one[random_columns >= min(0.5, random_columns.max())] = True
         else:
-            c_zero = np.ones(X.shape[1], dtype=bool)
-        c_minus = ~c_zero
-        # Init selection for C_zero vs C_one
-        if not self.ignore_c_zero:
-            c_one = np.zeros(X.shape[1], dtype=bool)
-        else:
-            c_one = c_zero
-            c_zero = np.zeros(X.shape[1], dtype=bool)
+            c_one = np.ones(X.shape[1], dtype=bool)
+        c_minus = ~c_one
+        c_zero = np.zeros(X.shape[1], dtype=bool)
         return c_one, c_zero, c_minus
-
-    def update_lambdas(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, c_minus: np.ndarray) -> (np.ndarray, np.ndarray):
-        """
-        Update row and the cluster-specific column lambdas in c_one.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            The data matrix
-        ids_in_clusters : np.ndarray
-            The ids of the samples within each cluster
-        row_lambdas : np.ndarray
-            The row lambdas
-        c_minus : np.ndarray
-            Indicator array for columns in c_minus
-
-        Returns
-        -------
-        tuple : (np.ndarray, np.ndarray)
-            The row lambdas, the column lambdas in c_one
-        """
-        c_zero_or_one = ~c_minus
-        X_s = X[:, c_zero_or_one]
-        # Update row lambdas
-        if row_lambdas is None:
-            # row_lambda is None means that C_minus has changed in last iteration
-            row_sum_s = X_s.sum(1)
-            row_lambdas = row_sum_s / row_sum_s.sum()
-        # Update column lambdas in C_one
-        column_lambdas_one = np.ones((self.n_clusters, X.shape[1]))
-        for clust in range(self.n_clusters):
-            in_cluster = ids_in_clusters[clust]
-            cluster_subset = X[in_cluster]
-            if cluster_subset.shape[0] == 0:
-                continue
-            row_lambdas_cluster_sum = row_lambdas[in_cluster].sum()
-            column_lambdas_one[clust] = cluster_subset.sum(0) / row_lambdas_cluster_sum
-        # Return row and column lambdas
-        return row_lambdas, column_lambdas_one
 
     def get_column_biases(self, column_sums: np.ndarray, n_samples: int) -> np.ndarray:
         """
@@ -723,10 +671,71 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         elif self.column_bias_type == "mdl":
             column_biases = (self.n_clusters - 1) * np.log(column_sums)
         else:
-            column_biases = np.zeros(column_sums.shape[0]) + 0.5 * (self.n_clusters - 1) * np.log(n_samples)
+            column_biases = np.zeros(column_sums.shape[0]) + 0.5 * self.n_clusters * np.log(n_samples)
         return column_biases
 
-    def update_column_partitions(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
+    def update_lambdas(self, X: np.ndarray, labels: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray) -> (np.ndarray, np.ndarray):
+        """
+        Update row and the cluster-specific column lambdas in c_one.
+
+        Parameters
+        ----------
+        X : np.ndarray
+            The data matrix
+        labels : np.ndarray
+            The cluster labels
+        c_one : np.ndarray
+            Indicator array for columns in c_one
+        c_zero : np.ndarray
+            Indicator array for columns in c_zero
+
+        Returns
+        -------
+        tuple : (np.ndarray, np.ndarray)
+            The row lambdas, the column lambdas in c_one
+        """
+        column_lambdas_one = np.ones((self.n_clusters, X.shape[1]))
+        X_one_zero = X[:, (c_one | c_zero)] # If no columns are in c_zero, this does not change this parameter 
+        row_sums = X_one_zero.sum(1)
+        row_lambdas = row_sums.copy()
+        if np.any(c_zero):
+            X_zero = X[:, c_zero]
+            sum_c_zero = X_zero.sum()
+            row_lambdas /= sum_c_zero
+            column_lambdas_one *= sum_c_zero
+            for clust in range(self.n_clusters):
+                in_cluster = (labels == clust)
+                cluster_subset = X[in_cluster]
+                if cluster_subset.shape[0] == 0:
+                    continue
+                column_sum_cluster = cluster_subset.sum(0)
+                sum_c_zero_cluster = column_sum_cluster[c_zero].sum()
+                # Update column lambdas in C_one
+                column_lambdas_one[clust] *= column_sum_cluster / sum_c_zero_cluster
+                # Update row lambdas
+                sum_c_one_zero_cluster = column_sum_cluster[(c_one | c_zero)].sum()
+                row_lambdas[in_cluster] *= sum_c_zero_cluster / sum_c_one_zero_cluster
+        else:
+            sum_c_one = row_sums.sum()
+            # Update row lambdas
+            row_lambdas /= sum_c_one
+            for clust in range(self.n_clusters):
+                in_cluster = (labels == clust)
+                cluster_subset = X[in_cluster]
+                if cluster_subset.shape[0] == 0:
+                    continue
+                column_sum_cluster = cluster_subset.sum(0)
+                # Update column lambdas in C_one
+                column_lambdas_one[clust] *= column_sum_cluster * sum_c_one / column_sum_cluster[c_one].sum()
+        sum_c_one_zero = 0
+        if self.outliers and (-1 in labels):
+            sum_c_one_zero = row_sums.sum()
+            is_outlier = (labels == -1)
+            row_lambdas[is_outlier] = row_sums[is_outlier] / sum_c_one_zero
+        # Return row and column lambdas
+        return row_lambdas, column_lambdas_one
+    
+    def update_column_partitions(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> (np.ndarray, np.ndarray, np.ndarray):
         """
         Update the column partition into c_minus, c_zero and c_one.
 
@@ -734,8 +743,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        ids_in_clusters : np.ndarray
-            The ids of the samples within each cluster
+        labels : np.ndarray
+            The cluster labels
         row_lambdas : np.ndarray
             The row lambdas
         column_lambdas_one : np.ndarray
@@ -759,15 +768,17 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         else:
             reward_in_c_zero = -np.ones(X.shape[1]) * np.inf
         # Get reward for c_one
-        reward_in_c_one = np.zeros(X.shape[1])
+        reward_in_c_one = reward_for_row_lambda - column_biases
         for clust in range(self.n_clusters):
-            in_cluster = ids_in_clusters[clust]
+            in_cluster = (labels == clust)
             cluster_subset = X[in_cluster]
             if cluster_subset.shape[0] == 0:
                 continue
             reward_in_c_one = reward_in_c_one + get_log_probs_poisson(cluster_subset, row_lambdas[in_cluster], column_lambdas_one[clust]).sum(0)
-        # Add column biases
-        reward_in_c_one = reward_in_c_one + reward_for_row_lambda - column_biases
+        if self.outliers and -1 in labels:
+            is_outlier = (labels == -1)
+            reward_in_c_one_outliers = get_log_probs_poisson(X[is_outlier], row_lambdas[is_outlier], column_lambdas_zero).sum(0)
+            reward_in_c_one = reward_in_c_one + reward_in_c_one_outliers
         # Get column partitions
         c_one = (reward_in_c_one > reward_in_c_zero) & (reward_in_c_one > reward_in_c_minus)
         c_zero = (~c_one) & (reward_in_c_zero > reward_in_c_minus)
@@ -782,7 +793,7 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         assert np.all((c_one.astype(int) + c_zero.astype(int) + c_minus.astype(int)) == 1)
         return c_one, c_zero, c_minus
 
-    def update_labels_through_prob(self, X: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, c_one: np.ndarray) -> np.ndarray:
+    def update_labels_through_prob(self, X: np.ndarray, column_sums: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, old_labels: np.ndarray) -> np.ndarray:
         """
         Update the cluster labels using probabilities.
 
@@ -790,26 +801,62 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        row_lambdas : np.ndarray
-            The row lambdas
-        column_lambdas_one : np.ndarray
-            The column lambdas in c_one
+        column_sums : np.ndarray
+            The columns sums (i.e., the column lambdas in c_zero). Only used if outliers are considered)
         c_one : np.ndarray
             Indicator array for columns in c_one
-
+        c_zero : np.ndarray
+            Indicator array for columns in c_zero
+        old_labels : np.ndarray
+            The cluster labels from the last iteration
+        
         Returns
         -------
         labels : np.ndarray
             The updated labels
         """
         probs = np.zeros((X.shape[0], self.n_clusters))
+        # Calculate probabilites using expected values mu
+        only_c_one =  c_one[(c_one | c_zero)]
+        X_one_zero = X[:, (c_one | c_zero)] # If no columns are in c_zero, this does not change this parameter
+        X_one = X_one_zero[:, only_c_one]
+        row_sums = X_one_zero.sum(1)
         for clust in range(self.n_clusters):
-            probs_clust = get_log_probs_poisson(X[:, c_one], row_lambdas, column_lambdas_one[clust, c_one])
-            probs[:, clust] = probs_clust.sum(1)
+            in_cluster = (old_labels == clust)
+            cluster_subset = X_one_zero[in_cluster]
+            if cluster_subset.shape[0] == 0:
+                continue
+            column_sum_c_one_zero_cluster = cluster_subset.sum(0)
+            sum_c_one_zero_cluster = column_sum_c_one_zero_cluster.sum()
+            mu_cluster = (row_sums.reshape((-1, 1)) @ column_sum_c_one_zero_cluster[only_c_one].reshape((1, -1))) / sum_c_one_zero_cluster
+            probs[:, clust] = (X_one * np.log(mu_cluster) - mu_cluster).sum(1)
         labels = np.argmax(probs, axis=1)
+        if self.outliers:
+            probs_max = probs[np.arange(X.shape[0]), labels]
+            sum_c_one_zero = column_sums[(c_one | c_zero)].sum()
+            mu_outlier = (row_sums.reshape((-1, 1)) @ column_sums[c_one].reshape((1, -1))) / sum_c_one_zero
+            probs_outlier = (X_one * np.log(mu_outlier) - mu_outlier).sum(1)
+            labels[probs_outlier > probs_max] = -1
+        # Check for lost clusters
+        labels_wo_outliers = labels[labels != -1] if self.outliers else labels
+        unique_labels, cluster_sizes = np.unique(labels_wo_outliers, return_counts=True)
+        if not np.array_equal(unique_labels, np.arange(self.n_clusters)):
+            # Add random clusters
+            missing_clusters = [a for a in np.arange(self.n_clusters) if a not in unique_labels]
+            assert len(missing_clusters) > 0
+            print("found missing clusters", missing_clusters, " - ", unique_labels, cluster_sizes)
+            # Get probability of splitting a cluster based on cluster size
+            replacement_probs_per_cluster = np.zeros(self.n_clusters)
+            replacement_probs_per_cluster[unique_labels] = cluster_sizes / cluster_sizes.sum()
+            replacement_probs = replacement_probs_per_cluster[labels_wo_outliers]
+            replacement_probs = replacement_probs / replacement_probs.sum()
+            for a in missing_clusters:
+                random_sample = np.random.choice(np.where(labels != -1)[0], p=replacement_probs)
+                print("set label of", random_sample, "with label", labels[random_sample], "to", a)
+                labels[random_sample] = a
         return labels
 
-    def calculate_reward(self, X: np.ndarray, ids_in_clusters: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, c_minus: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> float:
+    def calculate_reward(self, X: np.ndarray, labels: np.ndarray, row_lambdas: np.ndarray, column_lambdas_one: np.ndarray, column_lambdas_zero: np.ndarray, c_one: np.ndarray, c_zero: np.ndarray, c_minus: np.ndarray, reward_in_c_minus: np.ndarray, column_biases: np.ndarray) -> float:
         """
         Calculate the reward of 3CPO.
 
@@ -817,8 +864,8 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         ----------
         X : np.ndarray
             The data matrix
-        ids_in_clusters : np.ndarray
-            The ids of the samples within each cluster
+        labels : np.ndarray
+            The cluster labels
         row_lambdas : np.ndarray
             The row lambdas
         column_lambdas_one : np.ndarray
@@ -846,12 +893,15 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         reward_zero = get_log_probs_poisson(X[:, c_zero], row_lambdas, column_lambdas_zero[c_zero]).sum()
         reward_one = 0
         for clust in range(self.n_clusters):
-            in_cluster = ids_in_clusters[clust]
+            in_cluster = (labels == clust)
             cluster_subset = X[in_cluster]
             if cluster_subset.shape[0] == 0:
                 continue
             reward_clust = get_log_probs_poisson(cluster_subset[:, c_one], row_lambdas[in_cluster], column_lambdas_one[clust, c_one])
             reward_one += reward_clust.sum()
+        if self.outliers and -1 in labels:
+            is_outlier = (labels == -1)
+            reward_one += get_log_probs_poisson(X[is_outlier][:, c_one], row_lambdas[is_outlier], column_lambdas_zero[c_one]).sum()
         reward = reward_for_row_lambda + reward_minus + reward_zero + reward_one
         # Add penalty for columns used for clustering
         reward = reward - column_biases[c_one].sum()
@@ -879,53 +929,56 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         assert np.all(X >= 0)
         X = X.astype(float)
         X += 1e-10
-        column_lambdas_zero = X.sum(0)
-        column_lambdas_minus = column_lambdas_zero / X.shape[0]
+        column_sums = X.sum(0)
+        column_lambdas_zero = column_sums
+        column_lambdas_minus = column_sums / X.shape[0]
         if not self.ignore_c_minus:
             reward_in_c_minus = get_log_probs_poisson(X, np.ones(X.shape[0]), column_lambdas_minus).sum(0)
         else:
             reward_in_c_minus = -np.ones(X.shape[1]) * np.inf
-        column_biases = self.get_column_biases(column_lambdas_zero, X.shape[0])
+        column_biases = self.get_column_biases(column_sums, X.shape[0])
         self.reward_ = -np.inf
-        for _ in range(self.n_init):
+        for run in range(self.n_init):
             all_rewards = ([], [], []) if self.track_reward else None
             n_c_zero_changes = 0
             n_c_minus_changes = 0
             # Initialize
-            c_one, c_zero, c_minus = self.init_column_partitions(X, column_lambdas_zero, reward_in_c_minus, self.init_strat_columns, self.random_state)
+            c_one, c_zero, c_minus = self.init_column_partitions(X, column_sums, reward_in_c_minus)
             labels = initial_poisson_clustering_labels(X[:, ~c_minus], self.n_clusters, self.init_strat, self.random_state)
-            ids_in_clusters = [np.where(labels == clust)[0] for clust in range(self.n_clusters)]
-            c_minus_not_changed = False
-            # Start procdeure
+            # Update lambdas
+            row_lambdas, column_lambdas_one = self.update_lambdas(X, labels, c_one, c_zero)
+            # Start optimization
             for iteration in range(self.max_iter):
-                row_lambdas, column_lambdas_one = self.update_lambdas(X, ids_in_clusters, row_lambdas if c_minus_not_changed else None, c_minus)
                 if self.track_reward:
-                    all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                    all_rewards[0].append(self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                # Update column partition
                 old_c_minus = c_minus
                 old_c_zero = c_zero
-                c_one, c_zero, c_minus = self.update_column_partitions(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
-                if self.track_reward:
-                    all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                c_one, c_zero, c_minus = self.update_column_partitions(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, reward_in_c_minus, column_biases)
+                # Update labels
                 old_labels = labels
-                labels = self.update_labels_through_prob(X, row_lambdas, column_lambdas_one, c_one)
-                ids_in_clusters = [np.where(labels == clust)[0] for clust in range(self.n_clusters)]
-                if self.track_reward:
-                    all_rewards[0].append(self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases))
+                labels = self.update_labels_through_prob(X, column_sums, c_one, c_zero, old_labels)
+                # Update lambdas
+                row_lambdas, column_lambdas_one = self.update_lambdas(X, labels, c_one, c_zero)
                 # Check column lambdas changes
                 c_minus_not_changed = np.array_equal(old_c_minus, c_minus)
                 c_zero_not_changed = np.array_equal(old_c_zero, c_zero)
+                # Check for changes and convergence
                 if not c_minus_not_changed:
                     n_c_minus_changes = n_c_minus_changes + 1
                     if self.track_reward:
-                        all_rewards[1].append(iteration)
+                        all_rewards[1].append(iteration + 0.5)
                 if not c_zero_not_changed:
                     n_c_zero_changes = n_c_zero_changes + 1
                     if self.track_reward:
-                        all_rewards[2].append(iteration)
+                        all_rewards[2].append(iteration + 0.5)
                 if np.array_equal(labels, old_labels) and c_zero_not_changed and c_minus_not_changed:
                     break
             # Save result with best reward
-            reward_iter = self.calculate_reward(X, ids_in_clusters, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases)
+            reward_iter = self.calculate_reward(X, labels, row_lambdas, column_lambdas_one, column_lambdas_zero, c_one, c_zero, c_minus, reward_in_c_minus, column_biases)
+            print(f"Finish run {run} in iteration {iteration} with reward {reward_iter}")
+            if self.track_reward:
+                all_rewards[0].append(reward_iter) 
             if reward_iter > self.reward_:
                 self.reward_ = reward_iter
                 self.labels_ = labels.astype(np.int32)
@@ -942,27 +995,6 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
                     self.all_rewards_ = (np.array(all_rewards[0]), np.array(all_rewards[1]), np.array(all_rewards[2]))
         return self
 
-    def predict(self, X: np.ndarray) -> np.ndarray:
-        """
-        Predict labels for the given data set using 3CPO.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            The data matrix
-
-        Returns
-        -------
-        self : np.ndarray
-            The predicted labels
-        """
-        X = X.astype(float)
-        X += 1e-10
-        row_sums = X[:, ~self.c_minus_].sum(1)
-        row_lambdas = row_sums / row_sums.sum()
-        labels = self.update_labels_through_prob(X, row_lambdas, self.column_lambdas_one_, self.c_one_)
-        return labels
-
     def plot_reward(self, formulatea_as_reward: bool = True, add_column_changes: bool = True, save_path: str = None) -> None:
         """
         Plot the changes of the reward during optimization.
@@ -978,21 +1010,82 @@ class ThreeCPO(BaseEstimator, ClusterMixin):
         """
         assert hasattr(self, "all_rewards_"), "Make sure that the algorithm has been fitted with track_reward = True."
         y_values = self.all_rewards_[0] if formulatea_as_reward else -self.all_rewards_[0]
-        plt.plot(np.arange(len(y_values)) / 3 , y_values)
+        plt.plot(np.arange(len(y_values)), y_values)
         plt.xlabel("Iteration", fontsize=20)
         plt.ylabel("Reward" if formulatea_as_reward else "Loss", fontsize=20)
         if add_column_changes:
             y_axis_limit = plt.ylim()
             for i, entry in enumerate(self.all_rewards_[1]):
-                plt.plot([entry + 2 / 3 - 0.03] * 2, [y_axis_limit[0], y_axis_limit[1]], "r--", label="change of C_-" if i == 0 else None)
+                plt.plot([entry - 0.03] * 2, [y_axis_limit[0], y_axis_limit[1]], "r--", label="change of C_-" if i == 0 else None)
             for i, entry in enumerate(self.all_rewards_[2]):
-                plt.plot([entry + 2 / 3 + 0.03] * 2, [y_axis_limit[0], y_axis_limit[1]], "g--", label="change of C_0" if i == 0 else None)
+                plt.plot([entry + 0.03] * 2, [y_axis_limit[0], y_axis_limit[1]], "g--", label="change of C_0" if i == 0 else None)
             #plt.legend(loc="best")
         plt.xticks(fontsize=15)
         plt.yticks([])
         if save_path is not None:
             plt.savefig(save_path, bbox_inches='tight')
         plt.show()
+
+
+"""
+========
+Metrics
+========
+"""
+
+def acc(labels_true: np.ndarray, labels_pred: np.ndarray) -> float:
+    if -1 in labels_pred:
+        labels_pred = labels_pred.copy()
+        labels_pred[labels_pred == -1] = labels_pred.max() + 1
+    if -1 in labels_true:
+        labels_true = labels_true.copy()
+        labels_true[labels_true == -1] = labels_true.max() + 1
+    max_label = int(max(labels_pred.max(), labels_true.max()) + 1)
+    match_matrix = np.zeros((max_label, max_label), dtype=np.int64)
+    for i in range(labels_true.shape[0]):
+        match_matrix[int(labels_true[i]), int(labels_pred[i])] -= 1
+    indices = linear_sum_assignment(match_matrix)
+    acc = -np.sum(match_matrix[indices]) / labels_pred.size
+    return acc
+
+
+def _metric_wo_outliers(labels_true: np.ndarray, labels_pred: np.ndarray, metric):
+    labels_pred = labels_pred.copy()
+    labels_true = labels_true.copy()
+    is_not_outlier = (labels_pred != -1)
+    labels_true = labels_true[is_not_outlier]
+    labels_pred = labels_pred[is_not_outlier]
+    return metric(labels_true, labels_pred)
+
+
+def acc_wo_outliers(labels_true: np.ndarray, labels_pred: np.ndarray):
+    return _metric_wo_outliers(labels_true, labels_pred, acc)
+
+
+def ari_wo_outliers(labels_true: np.ndarray, labels_pred: np.ndarray):
+    return _metric_wo_outliers(labels_true, labels_pred, ari)
+
+
+def nmi_wo_outliers(labels_true: np.ndarray, labels_pred: np.ndarray):
+    return _metric_wo_outliers(labels_true, labels_pred, nmi)
+
+
+def metric_n_outliers(labels_true, labels_pred):
+    return (labels_pred == -1).sum()
+
+
+def metric_n_iter(X, labels_true, labels_pred, algorithm_obj):
+    if hasattr(algorithm_obj, "n_iter_"):
+        return algorithm_obj.n_iter_
+    else:
+        return -1
+
+
+def metric_n_features(X, labels_true, labels_pred, algorithm_obj):
+    if hasattr(algorithm_obj, "c_one_"):
+        return algorithm_obj.c_one_.sum()
+    else:
+        return -1
 
 """
 ===========
@@ -1111,12 +1204,31 @@ def experiment_ablations():
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
-    algorithms =[#EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
+    algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("3CPO_wo_c_minus", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_minus":True}),
                 EvaluationAlgorithm("3CPO_wo_c_zero", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_zero":True}),
                 EvaluationAlgorithm("3CPO_wo_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"none"}),
                 EvaluationAlgorithm("3CPO_w_bic_bias", ThreeCPO, params={"n_clusters":None, "n_init":10, "column_bias_type":"bic"})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_ablations.csv", save_intermediate_results=True, random_state=1)
+    return df_results
+
+
+def experiment_outliers():
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), 
+               EvaluationMetric("ACC_wo_outliers", acc_wo_outliers), EvaluationMetric("NMI_wo_outliers", nmi_wo_outliers), EvaluationMetric("ARI_wo_outliers", ari_wo_outliers), 
+               EvaluationMetric("|O|", metric_n_outliers), 
+               EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
+    datasets = [EvaluationDataset("Synth", load_synth_data),
+                EvaluationDataset("Wholesales", load_wholesale_customers),
+                EvaluationDataset("SportA", load_sport_articles),
+                EvaluationDataset("Optdigits", load_optdigits),
+                EvaluationDataset("WebKB", load_webkb),
+                EvaluationDataset("Reuters", load_reuters21578),
+                EvaluationDataset("20NewsG", load_newsgroups),
+                EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
+    algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters": None, "n_init":10, "init_strat": "poisson++", "outliers": True})]
+    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_outliers.csv", save_intermediate_results=True, random_state=1)
     return df_results
 
 
@@ -1131,7 +1243,7 @@ def experiment_initializations():
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq)]
-    algorithms =[#EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
+    algorithms =[EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
                  EvaluationAlgorithm("3CPO_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random"}),
                  EvaluationAlgorithm("3CPO_kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++"}),
                  EvaluationAlgorithm("3CPO_kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans"}),
@@ -1292,9 +1404,9 @@ def experiment_robustness_maximum_noise_value(save_path=None):
     return threecpo_results, poissonL_results, poissonC_results, skm_results, km_results, std_km_results, mm_km_results, rf_km_results, rca_km_results
 
 
-def experiment_estimate_k(X, L, k_max=30, n_init=10, save_path=None):
+def experiment_estimate_k(X, L, k_max=30, n_init=10, formulatea_as_reward: bool = False, save_path=None):
     rewards = []
-    best_reward = -np.inf
+    best_reward = -np.inf if formulatea_as_reward else np.inf
     best_3cpo = None
     k_max = k_max + 1
     for k in range(2,k_max):
@@ -1307,19 +1419,23 @@ def experiment_estimate_k(X, L, k_max=30, n_init=10, save_path=None):
         print("ACC", acc(L, threeCPO.labels_))
         my_reward = threeCPO.reward_
         print("Reward", my_reward)
+        my_reward = my_reward if formulatea_as_reward else -my_reward
         rewards.append(my_reward)
-        if my_reward > best_reward:
+        if (my_reward > best_reward and formulatea_as_reward) or (my_reward < best_reward and not formulatea_as_reward):
             best_reward = my_reward
             best_3cpo = threeCPO
     best_k = best_3cpo.n_clusters
     print("best k", best_k)
-    min_reward = np.min(rewards)
+    min_reward = np.min(rewards) if formulatea_as_reward else np.max(rewards)
     plt.plot(range(2,k_max), rewards)
-    plt.text(best_k+0.2, min_reward-0.2, str(best_k), c="red", size=20)
+    plt.text(best_k + 0.2, min_reward - np.abs(min_reward - best_reward)*0.02, str(best_k), c="red", size=20)
     plt.plot([best_k, best_k], [min_reward, best_reward], ":", c="red")
     plt.xlabel("K", fontsize=20)
     plt.xticks(fontsize=15)
-    plt.ylabel("Reward", fontsize=20)
+    if formulatea_as_reward:
+        plt.ylabel("Reward", fontsize=20)
+    else:
+        plt.ylabel("Loss", fontsize=20)
     plt.yticks([])
     if save_path is not None:
         plt.savefig(save_path, bbox_inches="tight")
