@@ -25,7 +25,7 @@ from sklearn.utils import check_random_state, check_array
 #from ..io.input_checking import check_positive
 import timeit
 import scipy.special as sc
-from coclust_package import random_init
+from coclustering.coclust_package import random_init
 
 
 
