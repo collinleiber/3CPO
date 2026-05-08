@@ -18,6 +18,8 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
         The number of times the algorithm is executed using different seeds. Only the result with the lowest inertia will be returned
     max_iter : int
         maximum number of iterations for the algorithm
+    tol : float
+        tolerance for convergence of the algorithm
     random_state : np.random.RandomState | int
         The random state
 
@@ -32,10 +34,11 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
     n_iter_ : int
         The number of used iterations
     """
-    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, random_state: np.random.RandomState | int = None):
+    def __init__(self, n_clusters: int, n_init: int = 10, max_iter: int = 300, tol: float = 1e-5, random_state: np.random.RandomState | int = None):
         self.n_clusters = n_clusters
         self.max_iter = max_iter
         self.n_init = n_init
+        self.tol = tol
         self.random_state = check_random_state(random_state)
 
     def calculate_inertia(self, X: np.ndarray, centers: np.ndarray, labels: np.ndarray) -> float:
@@ -88,14 +91,16 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
             centers = kpp(X, self.n_clusters, random_state=self.random_state)[0]
             centers = normalize(centers)
             labels, _ = pairwise_distances_argmin_min(X, centers, metric='euclidean', metric_kwargs={'squared': True})
+            sum_of_distances = np.inf
             for iteration in range(self.max_iter):
                 # Optimization step
                 centers = np.array([np.mean(X[labels == cluster_id], axis=0) for cluster_id in range(self.n_clusters)])
                 centers = normalize(centers)
-                old_labels = labels
-                labels, _ = pairwise_distances_argmin_min(X, centers, metric='euclidean', metric_kwargs={'squared': True})
+                old_sum_of_distances = sum_of_distances
+                labels, distances = pairwise_distances_argmin_min(X, centers, metric='euclidean', metric_kwargs={'squared': True})
+                sum_of_distances = distances.sum()
                 # Check convergence
-                if np.array_equal(labels, old_labels):
+                if sum_of_distances >= old_sum_of_distances - self.tol:
                     break
             inertia_iter = self.calculate_inertia(X, centers, labels)
             # Check if run was better than other iterations
@@ -202,10 +207,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
         labels : np.ndarray
             The updated labels
         """
-        probs = np.zeros((X.shape[0], self.n_clusters))
-        for clust in range(self.n_clusters):
-            probs_clust = get_log_probs_poisson(X, row_lambdas, column_lambdas[clust])
-            probs[:, clust] = probs_clust.sum(1)
+        probs = get_log_probs_poisson(X, row_lambdas, column_lambdas, "columns")
         labels = np.argmax(probs, axis=1)
         return labels
 
@@ -235,8 +237,7 @@ class PoissonL(BaseEstimator, ClusterMixin):
             cluster_subset = X[in_cluster]
             if cluster_subset.shape[0] == 0:
                 continue
-            probs_clust = get_log_probs_poisson(cluster_subset, row_lambdas[in_cluster], column_lambdas[clust])
-            reward += probs_clust.sum()
+            reward += get_log_probs_poisson(cluster_subset, row_lambdas[in_cluster], column_lambdas[clust], "rows").sum()
         return reward
 
     def fit(self, X: np.ndarray, y: np.ndarray=None) -> 'PoissonL':

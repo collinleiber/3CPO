@@ -1,5 +1,4 @@
 import numpy as np
-from sklearn.feature_extraction.text import TfidfTransformer
 from sklearn.preprocessing import normalize
 from clustpy.utils import EvaluationAlgorithm, EvaluationDataset, EvaluationMetric, evaluate_multiple_datasets, plot_image
 from clustpy.metrics import ConfusionMatrix, purity
@@ -17,6 +16,7 @@ from coclustering.coclust_SELBMcem import CoclustSELBMcem
 from coclustering.coclust_package import CoclustInfo, CoclustMod, CoclustSpecMod
 from coclustering.coclust_taucc import TauCC
 from matplotlib.lines import Line2D
+from kneed import KneeLocator
 
 """
 =======
@@ -188,14 +188,14 @@ def experiment_table():
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
-                EvaluationDataset("BBCSport", load_bbc_sports),
+                EvaluationDataset("BBCSports", load_bbc_sports),
                 EvaluationDataset("BBCNews", load_bbc_news_summaries),
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
-                EvaluationDataset("HumanDendritic", load_human_dendritic_cells)]
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)]
     algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("PoissonL", PoissonL, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("PoissonC", PoissonC, params={"n_clusters":None, "n_init":10}),
@@ -204,19 +204,20 @@ def experiment_table():
                 EvaluationAlgorithm("STD+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_row_standardize),
                 EvaluationAlgorithm("MM+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_row_min_max),
                 EvaluationAlgorithm("RF+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rf),
-                EvaluationAlgorithm("RCA+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rca)]
+                EvaluationAlgorithm("RCA+KM", KMeans, params={"n_clusters":None, "n_init":10}, preprocess_methods=transform_rca)
+                ]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_table.csv", save_intermediate_results=True, random_state=1)
     return df_results
 
 
 def experiment_text_data():
     metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom")]
-    datasets = [EvaluationDataset("BBCSport+TF-IDF", load_bbc_sports, data_loader_params={"use_tfidf":True}),
+    datasets = [EvaluationDataset("BBCSports+TF-IDF", load_bbc_sports, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("BBCNews+TF-IDF", load_bbc_news_summaries, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("WebKB+TF-IDF", load_webkb, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("Reuters+TF-IDF", load_reuters21578, data_loader_params={"use_tfidf":True}),
                 EvaluationDataset("20NewsG+TF-IDF", load_newsgroups, data_loader_params={"use_tfidf":True}),
-                EvaluationDataset("BBCSport+BM25", load_bbc_sports, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
+                EvaluationDataset("BBCSports+BM25", load_bbc_sports, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
                 EvaluationDataset("BBCNews+BM25", load_bbc_news_summaries, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
                 EvaluationDataset("WebKB+BM25", load_webkb, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
                 EvaluationDataset("Reuters+BM25", load_reuters21578, data_loader_params={"use_tfidf":False}, preprocess_methods=bm25),
@@ -235,14 +236,14 @@ def experiment_ablations():
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
-                EvaluationDataset("BBCSport", load_bbc_sports),
+                EvaluationDataset("BBCSports", load_bbc_sports),
                 EvaluationDataset("BBCNews", load_bbc_news_summaries),
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
-                EvaluationDataset("HumanDendritic", load_human_dendritic_cells)]
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)]
     algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("3CPO_wo_c_minus", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_minus":True}),
                 EvaluationAlgorithm("3CPO_wo_c_zero", ThreeCPO, params={"n_clusters":None, "n_init":10, "ignore_c_zero":True}),
@@ -262,14 +263,15 @@ def experiment_outliers():
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
-                EvaluationDataset("BBCSport", load_bbc_sports),
+                EvaluationDataset("BBCSports", load_bbc_sports),
                 EvaluationDataset("BBCNews", load_bbc_news_summaries),
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
-                EvaluationDataset("HumanDendritic", load_human_dendritic_cells)]
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)
+                ]
     algorithms =[EvaluationAlgorithm("3CPO", ThreeCPO, params={"n_clusters": None, "n_init":10, "outliers": True})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_outliers.csv", save_intermediate_results=True, random_state=1)
     return df_results
@@ -282,21 +284,47 @@ def experiment_initializations_threecpo():
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
-                EvaluationDataset("BBCSport", load_bbc_sports),
+                EvaluationDataset("BBCSports", load_bbc_sports),
                 EvaluationDataset("BBCNews", load_bbc_news_summaries),
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
-                EvaluationDataset("HumanDendritic", load_human_dendritic_cells)]
-    algorithms =[EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
-                 EvaluationAlgorithm("3CPO_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "random"}),
-                 EvaluationAlgorithm("3CPO_kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++"}),
-                 EvaluationAlgorithm("3CPO_kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans"}),
-                 EvaluationAlgorithm("3CPO_RF+kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++"}),
-                 EvaluationAlgorithm("3CPO_RF+kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans"})]
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)
+                ]
+    algorithms =[EvaluationAlgorithm("3CPO_poisson++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "poisson++"}),
+                 EvaluationAlgorithm("3CPO_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "random"}),
+                 EvaluationAlgorithm("3CPO_random-centers", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "random-centers"}),
+                 EvaluationAlgorithm("3CPO_kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "kmeans++"}),
+                 EvaluationAlgorithm("3CPO_kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "kmeans"}),
+                 EvaluationAlgorithm("3CPO_RF+kmeans++", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "rf+kmeans++"}),
+                 EvaluationAlgorithm("3CPO_RF+kmeans_full", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_rows": "rf+kmeans"})]
     df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_initializations_threecpo.csv", save_intermediate_results=True, random_state=1)
+    return df_results
+
+
+def experiment_column_initializations_threecpo():
+    metrics = [EvaluationMetric("ACC", acc), EvaluationMetric("NMI", nmi), EvaluationMetric("ARI", ari), EvaluationMetric("iterations", metric_n_iter, metric_type="custom"), 
+               EvaluationMetric("|C_1|", metric_n_features, metric_type="custom")]
+    datasets = [EvaluationDataset("Synth", load_synth_data),
+                EvaluationDataset("Wholesales", load_wholesale_customers),
+                EvaluationDataset("SportA", load_sport_articles),
+                EvaluationDataset("Optdigits", load_optdigits),
+                EvaluationDataset("BBCSports", load_bbc_sports),
+                EvaluationDataset("BBCNews", load_bbc_news_summaries),
+                EvaluationDataset("WebKB", load_webkb),
+                EvaluationDataset("Reuters", load_reuters21578),
+                EvaluationDataset("20NewsG", load_newsgroups),
+                EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
+                EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)
+                ]
+    algorithms =[EvaluationAlgorithm("3CPO_strategy", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_columns":"strategy"}),
+                 EvaluationAlgorithm("3CPO_random", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_columns":"random"}),
+                 EvaluationAlgorithm("3CPO_none", ThreeCPO, params={"n_clusters":None, "n_init":10, "init_strat_columns":"none"})
+                 ]
+    df_results = evaluate_multiple_datasets(datasets, algorithms, metrics, 10, (np.mean, np.std), save_path="3cpo_results/experiment_column_initializations_threecpo.csv", save_intermediate_results=True, random_state=1)
     return df_results
 
 
@@ -306,22 +334,24 @@ def experiment_initializations_poissonl_poissonc():
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
-                EvaluationDataset("BBCSport", load_bbc_sports),
+                EvaluationDataset("BBCSports", load_bbc_sports),
                 EvaluationDataset("BBCNews", load_bbc_news_summaries),
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
-                EvaluationDataset("HumanDendritic", load_human_dendritic_cells)]
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)]
     algorithms =[EvaluationAlgorithm("PoissonL_poisson++", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
                  EvaluationAlgorithm("PoissonL_random", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "random"}),
+                 EvaluationAlgorithm("PoissonL_random-centers", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "random-centers"}),
                  EvaluationAlgorithm("PoissonL_kmeans++", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++"}),
                  EvaluationAlgorithm("PoissonL_kmeans_full", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans"}),
                  EvaluationAlgorithm("PoissonL_RF+kmeans++", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++"}),
                  EvaluationAlgorithm("PoissonL_RF+kmeans_full", PoissonL, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans"}),
                  EvaluationAlgorithm("PoissonC_poisson++", PoissonC, params={"n_clusters":None, "n_init":10, "init_strat": "poisson++"}),
                  EvaluationAlgorithm("PoissonC_random", PoissonC, params={"n_clusters":None, "n_init":10, "init_strat": "random"}),
+                 EvaluationAlgorithm("PoissonC_random-centers", PoissonC, params={"n_clusters":None, "n_init":10, "init_strat": "random-centers"}),
                  EvaluationAlgorithm("PoissonC_kmeans++", PoissonC, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans++"}),
                  EvaluationAlgorithm("PoissonC_kmeans_full", PoissonC, params={"n_clusters":None, "n_init":10, "init_strat": "kmeans"}),
                  EvaluationAlgorithm("PoissonC_RF+kmeans++", PoissonC, params={"n_clusters":None, "n_init":10, "init_strat": "rf+kmeans++"}),
@@ -580,24 +610,30 @@ def experiment_robustness_maximum_noise_value(save_path=None):
     return threecpo_results, poissonL_results, poissonC_results, skm_results, km_results, std_km_results, mm_km_results, rf_km_results, rca_km_results
 
 
-def experiment_estimate_k_threecpo(X, L, k_max=30, n_init=10, formulatea_as_reward: bool = False, add_size_c1: bool = True, add_purity: bool = True, save_path=None):
+def experiment_estimate_k_threecpo(X, L, outliers=False, k_max=30, n_init=20, formulatea_as_reward: bool = False, add_size_c1: bool = True, add_purity: bool = False, save_path=None, show_plot=True):
+    if save_path is not None:
+        log_path = save_path.split(".")[0] + "_results.txt"
+        with open(log_path, "a") as f:
+            f.write("Start k estimation for 3CPO")
+
     rewards = []
     sizes_c1 = []
     purity_values = []
+    ari_values = []
+    acc_values = []
+    nmi_values = []
     best_reward = -np.inf if formulatea_as_reward else np.inf
     best_3cpo = None
     k_max = k_max + 1
     for k in range(2,k_max):
         print("run with k =", k)
-        threeCPO = ThreeCPO(k, n_init=n_init)
+        threeCPO = ThreeCPO(k, n_init=n_init, outliers=outliers, random_state=1)
         threeCPO.fit(X)
         print("identified k", np.unique(threeCPO.labels_).shape[0],  " / Columns", threeCPO.c_one_.sum(), threeCPO.c_zero_.sum(), threeCPO.c_minus_.sum())
-        print("ARI", ari(L, threeCPO.labels_))
-        print("NMI", nmi(L, threeCPO.labels_))
-        print("ACC", acc(L, threeCPO.labels_))
-        pur = purity(L, threeCPO.labels_)
-        print("Purity", pur)
-        purity_values.append(pur)
+        ari_values.append(ari(L, threeCPO.labels_))
+        nmi_values.append(nmi(L, threeCPO.labels_))
+        acc_values.append(acc(L, threeCPO.labels_))
+        purity_values.append(purity(L, threeCPO.labels_))
         my_reward = threeCPO.reward_
         print("Reward", my_reward)
         c1_size = threeCPO.c_one_.sum()
@@ -605,11 +641,13 @@ def experiment_estimate_k_threecpo(X, L, k_max=30, n_init=10, formulatea_as_rewa
         my_reward = my_reward if formulatea_as_reward else -my_reward
         rewards.append(my_reward)
         sizes_c1.append(c1_size)
+        if save_path is not None:
+            with open(log_path, "a") as f:
+                f.write("k = {0} , ARI = {1} ,  purity = {2} , NMI = {3} , ACC = {4}, Reward = {5}\n".format(k, ari_values[-1], purity_values[-1], nmi_values[-1], acc_values[-1], my_reward))
         if (my_reward > best_reward and formulatea_as_reward) or (my_reward < best_reward and not formulatea_as_reward):
             best_reward = my_reward
             best_3cpo = threeCPO
     best_k = best_3cpo.n_clusters
-    print("best k", best_k)
     worst_reward = np.min(rewards) if formulatea_as_reward else np.max(rewards)
 
     fig, ax1 = plt.subplots()
@@ -644,15 +682,24 @@ def experiment_estimate_k_threecpo(X, L, k_max=30, n_init=10, formulatea_as_rewa
         #ax3.set_yticks([])
         ax3.set_ylim(top=1, bottom=0)
 
+    print("Best K")
+    print("k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5}".format(best_k, ari_values[best_k - 2], purity_values[best_k - 2], nmi_values[best_k - 2], acc_values[best_k - 2], best_3cpo.reward_))
+
     fig.tight_layout()
     if save_path is not None:
         plt.savefig(save_path, bbox_inches="tight")
-    plt.show()
+        with open(log_path, "a") as f:
+            f.write("Best K\n")
+            f.write("k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5}\n".format(best_k, ari_values[best_k - 2], purity_values[best_k - 2], nmi_values[best_k - 2], acc_values[best_k - 2], best_3cpo.reward_))
+    if show_plot:
+        plt.show()
+    else:
+        plt.close()
 
     return best_k, best_3cpo
 
 
-def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward: bool = False, add_purity: bool = True, save_path=None):
+def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=20, formulatea_as_reward: bool = False, add_purity: bool = False, save_path=None, show_plot=True):
 
     def _bic_score_xmeans(X_tmp, cluster_algo):
         _, cluster_sizes = np.unique(cluster_algo.labels_, return_counts=True)
@@ -660,6 +707,11 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         lobal_variance = cluster_algo.inertia_ / (X.shape[0] - n_clusters)
         bic = _bic_score(X_tmp.shape[0], cluster_sizes, X_tmp.shape[1], lobal_variance)
         return bic
+    if save_path is not None:
+        save_path_split = save_path.split(".")
+        log_path = save_path_split[0] + "_results.txt"
+        with open(log_path, "a") as f:
+            f.write("Start k estimation for k-Means-based methods")
 
     X_std = transform_row_standardize(X)
     X_mm = transform_row_min_max(X)
@@ -693,11 +745,32 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
     purity_km_rf = []
     purity_km_rca = []
 
+    ari_km = []
+    ari_skm = []
+    ari_km_std = []
+    ari_km_mm = []
+    ari_km_rf = []
+    ari_km_rca = []
+
+    nmi_km = []
+    nmi_skm = []
+    nmi_km_std = []
+    nmi_km_mm = []
+    nmi_km_rf = []
+    nmi_km_rca = []
+
+    acc_km = []
+    acc_skm = []
+    acc_km_std = []
+    acc_km_mm = []
+    acc_km_rf = []
+    acc_km_rca = []
+
     k_max = k_max + 1
     for k in range(2,k_max):
         print("run with k =", k)
 
-        skm = SphericalKMeans(k, n_init=n_init)
+        skm = SphericalKMeans(k, n_init=n_init, random_state=1)
         skm.fit(X)
         skm_loss = skm.inertia_
         skm_reward = -skm_loss if formulatea_as_reward else skm_loss
@@ -705,8 +778,11 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         sil_skm.append(sil(X, skm.labels_))
         bic_skm.append(_bic_score_xmeans(X, skm))
         purity_skm.append(purity(L, skm.labels_))
+        ari_skm.append(ari(L, skm.labels_))
+        nmi_skm.append(nmi(L, skm.labels_))
+        acc_skm.append(acc(L, skm.labels_))
 
-        km = KMeans(k, n_init=n_init)
+        km = KMeans(k, n_init=n_init, random_state=1)
         km.fit(X)
         km_loss = km.inertia_
         km_reward = -km_loss if formulatea_as_reward else km_loss
@@ -714,8 +790,11 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         sil_km.append(sil(X, km.labels_))
         bic_km.append(_bic_score_xmeans(X, km))
         purity_km.append(purity(L, km.labels_))
+        ari_km.append(ari(L, km.labels_))
+        nmi_km.append(nmi(L, km.labels_))
+        acc_km.append(acc(L, km.labels_))
 
-        km_std = KMeans(k, n_init=n_init)
+        km_std = KMeans(k, n_init=n_init, random_state=1)
         km_std.fit(X_std)
         km_std_loss = km_std.inertia_
         km_std_reward = -km_std_loss if formulatea_as_reward else km_std_loss
@@ -723,8 +802,11 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         sil_km_std.append(sil(X_std, km_std.labels_))
         bic_km_std.append(_bic_score_xmeans(X_std, km_std))
         purity_km_std.append(purity(L, km_std.labels_))
+        ari_km_std.append(ari(L, km_std.labels_))
+        nmi_km_std.append(nmi(L, km_std.labels_))
+        acc_km_std.append(acc(L, km_std.labels_))
 
-        km_mm = KMeans(k, n_init=n_init)
+        km_mm = KMeans(k, n_init=n_init, random_state=1)
         km_mm.fit(X_mm)
         km_mm_loss = km_mm.inertia_
         km_mm_reward = -km_mm_loss if formulatea_as_reward else km_mm_loss
@@ -732,8 +814,11 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         sil_km_mm.append(sil(X_mm, km_mm.labels_))
         bic_km_mm.append(_bic_score_xmeans(X_mm, km_mm))
         purity_km_mm.append(purity(L, km_mm.labels_))
+        ari_km_mm.append(ari(L, km_mm.labels_))
+        nmi_km_mm.append(nmi(L, km_mm.labels_))
+        acc_km_mm.append(acc(L, km_mm.labels_))
 
-        km_rf = KMeans(k, n_init=n_init)
+        km_rf = KMeans(k, n_init=n_init, random_state=1)
         km_rf.fit(X_rf)
         km_rf_loss = km_rf.inertia_
         km_rf_reward = -km_rf_loss if formulatea_as_reward else km_rf_loss
@@ -741,8 +826,11 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         sil_km_rf.append(sil(X_rf, km_rf.labels_))
         bic_km_rf.append(_bic_score_xmeans(X_rf, km_rf))
         purity_km_rf.append(purity(L, km_rf.labels_))
+        ari_km_rf.append(ari(L, km_rf.labels_))
+        nmi_km_rf.append(nmi(L, km_rf.labels_))
+        acc_km_rf.append(acc(L, km_rf.labels_))
 
-        km_rca = KMeans(k, n_init=n_init)
+        km_rca = KMeans(k, n_init=n_init, random_state=1)
         km_rca.fit(X_rca)
         km_rca_loss = km_rca.inertia_
         km_rca_reward = -km_rca_loss if formulatea_as_reward else km_rca_loss
@@ -750,6 +838,18 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         sil_km_rca.append(sil(X_rca, km_rca.labels_))
         bic_km_rca.append(_bic_score_xmeans(X_rca, km_rca))
         purity_km_rca.append(purity(L, km_rca.labels_))
+        ari_km_rca.append(ari(L, km_rca.labels_))
+        nmi_km_rca.append(nmi(L, km_rca.labels_))
+        acc_km_rca.append(acc(L, km_rca.labels_))
+
+        if save_path is not None:
+            with open(log_path, "a") as f:
+                f.write("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(k, ari_skm[-1], purity_skm[-1], nmi_skm[-1], acc_skm[-1], rewards_skm[-1], sil_skm[-1], bic_skm[-1]))
+                f.write("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(k, ari_km[-1], purity_km[-1], nmi_km[-1], acc_km[-1], rewards_km[-1], sil_km[-1], bic_km[-1]))
+                f.write("STD+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(k, ari_km_std[-1], purity_km_std[-1], nmi_km_std[-1], acc_km_std[-1], rewards_km_std[-1], sil_km_std[-1], bic_km_std[-1]))
+                f.write("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(k, ari_km_mm[-1], purity_km_mm[-1], nmi_km_mm[-1], acc_km_mm[-1], rewards_km_mm[-1], sil_km_mm[-1], bic_km_mm[-1]))
+                f.write("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(k, ari_km_rf[-1], purity_km_rf[-1], nmi_km_rf[-1], acc_km_rf[-1], rewards_km_rf[-1], sil_km_rf[-1], bic_km_rf[-1]))
+                f.write("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(k, ari_km_rca[-1], purity_km_rca[-1], nmi_km_rca[-1], acc_km_rca[-1], rewards_km_rca[-1], sil_km_rca[-1], bic_km_rca[-1]))
 
     # Inertia
     rewards_skm = (np.array(rewards_skm) - np.min(rewards_skm)) / (np.max(rewards_skm) - np.min(rewards_skm))
@@ -758,12 +858,13 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
     rewards_km_mm = (np.array(rewards_km_mm) - np.min(rewards_km_mm)) / (np.max(rewards_km_mm) - np.min(rewards_km_mm))
     rewards_km_rf = (np.array(rewards_km_rf) - np.min(rewards_km_rf)) / (np.max(rewards_km_rf) - np.min(rewards_km_rf))
     rewards_km_rca = (np.array(rewards_km_rca) - np.min(rewards_km_rca)) / (np.max(rewards_km_rca) - np.min(rewards_km_rca))
-    best_skm = np.argmax(rewards_skm) if formulatea_as_reward else np.argmin(rewards_skm)
-    best_km = np.argmax(rewards_km) if formulatea_as_reward else np.argmin(rewards_km)
-    best_km_std = np.argmax(rewards_km_std) if formulatea_as_reward else np.argmin(rewards_km_std)
-    best_km_mm = np.argmax(rewards_km_mm) if formulatea_as_reward else np.argmin(rewards_km_mm)
-    best_km_rf = np.argmax(rewards_km_rf) if formulatea_as_reward else np.argmin(rewards_km_rf)
-    best_km_rca = np.argmax(rewards_km_rca) if formulatea_as_reward else np.argmin(rewards_km_rca)
+    best_skm = KneeLocator(np.arange(2,k_max), rewards_skm, curve="convex", direction="decreasing").knee - 2
+    best_km = KneeLocator(np.arange(2,k_max), rewards_km, curve="convex", direction="decreasing").knee - 2
+    best_km_std = KneeLocator(np.arange(2,k_max), rewards_km_std, curve="convex", direction="decreasing").knee - 2
+    best_km_mm = KneeLocator(np.arange(2,k_max), rewards_km_mm, curve="convex", direction="decreasing").knee - 2
+    best_km_rf = KneeLocator(np.arange(2,k_max), rewards_km_rf, curve="convex", direction="decreasing").knee - 2
+    best_km_rca = KneeLocator(np.arange(2,k_max), rewards_km_rca, curve="convex", direction="decreasing").knee - 2
+
     fig, ax1 = plt.subplots()
     ax1.plot(range(2,k_max), rewards_skm, label="SKM", c="red")
     ax1.plot(range(2,k_max), rewards_km, label="KM", c="purple")
@@ -771,12 +872,12 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
     ax1.plot(range(2,k_max), rewards_km_mm, label="MM+KM", c="pink")
     ax1.plot(range(2,k_max), rewards_km_rf, label="RF+KM", c="gray")
     ax1.plot(range(2,k_max), rewards_km_rca, label="RCA+KM", c="olive")
-    #ax1.scatter([best_skm + 2], rewards_skm[best_skm], c="red")
-    #ax1.scatter([best_km + 2], rewards_km[best_km], c="purple")
-    #ax1.scatter([best_km_std + 2], rewards_km_std[best_km_std], c="brown")
-    #ax1.scatter([best_km_mm + 2], rewards_km_mm[best_km_mm], c="pink")
-    #ax1.scatter([best_km_rf + 2], rewards_km_rf[best_km_rf], c="gray")
-    #ax1.scatter([best_km_rca + 2], rewards_km_rca[best_km_rca], c="olive")
+    ax1.scatter([best_skm + 2], rewards_skm[best_skm], c="red")
+    ax1.scatter([best_km + 2], rewards_km[best_km], c="purple")
+    ax1.scatter([best_km_std + 2], rewards_km_std[best_km_std], c="brown")
+    ax1.scatter([best_km_mm + 2], rewards_km_mm[best_km_mm], c="pink")
+    ax1.scatter([best_km_rf + 2], rewards_km_rf[best_km_rf], c="gray")
+    ax1.scatter([best_km_rca + 2], rewards_km_rca[best_km_rca], c="olive")
     ax1.set_xlabel("K", fontsize=20)
     ax1.tick_params(axis="x", labelsize=15)
     if formulatea_as_reward:
@@ -798,11 +899,30 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         #ax3.set_yticks([])
         ax2.set_ylim(top=1, bottom=0)
 
+    print("Best K considering Inertia")
+    print("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_skm + 2, ari_skm[best_skm], purity_skm[best_skm], nmi_skm[best_skm], acc_skm[best_skm], rewards_skm[best_skm], sil_skm[best_skm], bic_skm[best_skm]))
+    print("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km + 2, ari_km[best_km], purity_km[best_km], nmi_km[best_km], acc_km[best_km], rewards_km[best_km], sil_km[best_km], bic_km[best_km]))
+    print("STD+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_std + 2, ari_km_std[best_km_std], purity_km_std[best_km_std], nmi_km_std[best_km_std], acc_km_std[best_km_std], rewards_km_std[best_km_std], sil_km_std[best_km_std], bic_km_std[best_km_std]))
+    print("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_mm + 2, ari_km_mm[best_km_mm], purity_km_mm[best_km_mm], nmi_km_mm[best_km_mm], acc_km_mm[best_km_mm], rewards_km_mm[best_km_mm], sil_km_mm[best_km_mm], bic_km_mm[best_km_mm]))
+    print("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_rf + 2, ari_km_rf[best_km_rf], purity_km_rf[best_km_rf], nmi_km_rf[best_km_rf], acc_km_rf[best_km_rf], rewards_km_rf[best_km_rf], sil_km_rf[best_km_rf], bic_km_rf[best_km_rf]))
+    print("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_rca + 2, ari_km_rca[best_km_rca], purity_km_rca[best_km_rca], nmi_km_rca[best_km_rca], acc_km_rca[best_km_rca], rewards_km_rca[best_km_rca], sil_km_rca[best_km_rca], bic_km_rca[best_km_rca]))
+
     if save_path is not None:
-        save_path_split = save_path.split(".")
         plt.savefig(save_path_split[0] + "_inertia." + save_path_split[1], bbox_inches="tight")
+        with open(log_path, "a") as f:
+            f.write("Best K considering Inertia\n")
+            f.write("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_skm + 2, ari_skm[best_skm], purity_skm[best_skm], nmi_skm[best_skm], acc_skm[best_skm], rewards_skm[best_skm], sil_skm[best_skm], bic_skm[best_skm]))
+            f.write("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km + 2, ari_km[best_km], purity_km[best_km], nmi_km[best_km], acc_km[best_km], rewards_km[best_km], sil_km[best_km], bic_km[best_km]))
+            f.write("STD+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_std + 2, ari_km_std[best_km_std], purity_km_std[best_km_std], nmi_km_std[best_km_std], acc_km_std[best_km_std], rewards_km_std[best_km_std], sil_km_std[best_km_std], bic_km_std[best_km_std]))
+            f.write("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_mm + 2, ari_km_mm[best_km_mm], purity_km_mm[best_km_mm], nmi_km_mm[best_km_mm], acc_km_mm[best_km_mm], rewards_km_mm[best_km_mm], sil_km_mm[best_km_mm], bic_km_mm[best_km_mm]))
+            f.write("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_rf + 2, ari_km_rf[best_km_rf], purity_km_rf[best_km_rf], nmi_km_rf[best_km_rf], acc_km_rf[best_km_rf], rewards_km_rf[best_km_rf], sil_km_rf[best_km_rf], bic_km_rf[best_km_rf]))
+            f.write("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_rca + 2, ari_km_rca[best_km_rca], purity_km_rca[best_km_rca], nmi_km_rca[best_km_rca], acc_km_rca[best_km_rca], rewards_km_rca[best_km_rca], sil_km_rca[best_km_rca], bic_km_rca[best_km_rca]))
+
     plt.legend(loc="best")
-    plt.show()
+    if show_plot:
+        plt.show()
+    else:
+        plt.close()
 
     # SIL
     sil_skm = np.array(sil_skm) #/ np.max(sil_skm)
@@ -848,11 +968,29 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         #ax3.set_yticks([])
         ax2.set_ylim(top=1, bottom=0)
 
+    print("Best K considering SIL")
+    print("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_skm + 2, ari_skm[best_skm], purity_skm[best_skm], nmi_skm[best_skm], acc_skm[best_skm], rewards_skm[best_skm], sil_skm[best_skm], bic_skm[best_skm]))
+    print("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km + 2, ari_km[best_km], purity_km[best_km], nmi_km[best_km], acc_km[best_km], rewards_km[best_km], sil_km[best_km], bic_km[best_km]))
+    print("STD+KM: k = {0} , ARI = {1} ,  purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_std + 2, ari_km_std[best_km_std], purity_km_std[best_km_std], nmi_km_std[best_km_std], acc_km_std[best_km_std], rewards_km_std[best_km_std], sil_km_std[best_km_std], bic_km_std[best_km_std]))
+    print("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_mm + 2, ari_km_mm[best_km_mm], purity_km_mm[best_km_mm], nmi_km_mm[best_km_mm], acc_km_mm[best_km_mm], rewards_km_mm[best_km_mm], sil_km_mm[best_km_mm], bic_km_mm[best_km_mm]))
+    print("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_rf + 2, ari_km_rf[best_km_rf], purity_km_rf[best_km_rf], nmi_km_rf[best_km_rf], acc_km_rf[best_km_rf], rewards_km_rf[best_km_rf], sil_km_rf[best_km_rf], bic_km_rf[best_km_rf]))
+    print("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_rca + 2, ari_km_rca[best_km_rca], purity_km_rca[best_km_rca], nmi_km_rca[best_km_rca], acc_km_rca[best_km_rca], rewards_km_rca[best_km_rca], sil_km_rca[best_km_rca], bic_km_rca[best_km_rca]))
+
     if save_path is not None:
-        save_path_split = save_path.split(".")
         plt.savefig(save_path_split[0] + "_sil." + save_path_split[1], bbox_inches="tight")
+        with open(log_path, "a") as f:
+            f.write("Best K considering SIL\n")
+            f.write("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_skm + 2, ari_skm[best_skm], purity_skm[best_skm], nmi_skm[best_skm], acc_skm[best_skm], rewards_skm[best_skm], sil_skm[best_skm], bic_skm[best_skm]))
+            f.write("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km + 2, ari_km[best_km], purity_km[best_km], nmi_km[best_km], acc_km[best_km], rewards_km[best_km], sil_km[best_km], bic_km[best_km]))
+            f.write("STD+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_std + 2, ari_km_std[best_km_std], purity_km_std[best_km_std], nmi_km_std[best_km_std], acc_km_std[best_km_std], rewards_km_std[best_km_std], sil_km_std[best_km_std], bic_km_std[best_km_std]))
+            f.write("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_mm + 2, ari_km_mm[best_km_mm], purity_km_mm[best_km_mm], nmi_km_mm[best_km_mm], acc_km_mm[best_km_mm], rewards_km_mm[best_km_mm], sil_km_mm[best_km_mm], bic_km_mm[best_km_mm]))
+            f.write("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_rf + 2, ari_km_rf[best_km_rf], purity_km_rf[best_km_rf], nmi_km_rf[best_km_rf], acc_km_rf[best_km_rf], rewards_km_rf[best_km_rf], sil_km_rf[best_km_rf], bic_km_rf[best_km_rf]))
+            f.write("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_rca + 2, ari_km_rca[best_km_rca], purity_km_rca[best_km_rca], nmi_km_rca[best_km_rca], acc_km_rca[best_km_rca], rewards_km_rca[best_km_rca], sil_km_rca[best_km_rca], bic_km_rca[best_km_rca]))
     plt.legend(loc="best")
-    plt.show()
+    if show_plot:
+        plt.show()
+    else:
+        plt.close()
 
     # BIC
     bic_skm = (np.array(bic_skm) - np.min(bic_skm)) / (np.max(bic_skm) - np.min(bic_skm))
@@ -898,11 +1036,29 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
         #ax3.set_yticks([])
         ax2.set_ylim(top=1, bottom=0)
 
+    print("Best K considering BIC")
+    print("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_skm + 2, ari_skm[best_skm], purity_skm[best_skm], nmi_skm[best_skm], acc_skm[best_skm], rewards_skm[best_skm], sil_skm[best_skm], bic_skm[best_skm]))
+    print("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km + 2, ari_km[best_km], purity_km[best_km], nmi_km[best_km], acc_km[best_km], rewards_km[best_km], sil_km[best_km], bic_km[best_km]))
+    print("STD+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_std + 2, ari_km_std[best_km_std], purity_km_std[best_km_std], nmi_km_std[best_km_std], acc_km_std[best_km_std], rewards_km_std[best_km_std], sil_km_std[best_km_std], bic_km_std[best_km_std]))
+    print("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_mm + 2, ari_km_mm[best_km_mm], purity_km_mm[best_km_mm], nmi_km_mm[best_km_mm], acc_km_mm[best_km_mm], rewards_km_mm[best_km_mm], sil_km_mm[best_km_mm], bic_km_mm[best_km_mm]))
+    print("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_rf + 2, ari_km_rf[best_km_rf], purity_km_rf[best_km_rf], nmi_km_rf[best_km_rf], acc_km_rf[best_km_rf], rewards_km_rf[best_km_rf], sil_km_rf[best_km_rf], bic_km_rf[best_km_rf]))
+    print("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}".format(best_km_rca + 2, ari_km_rca[best_km_rca], purity_km_rca[best_km_rca], nmi_km_rca[best_km_rca], acc_km_rca[best_km_rca], rewards_km_rca[best_km_rca], sil_km_rca[best_km_rca], bic_km_rca[best_km_rca]))
+
     if save_path is not None:
-        save_path_split = save_path.split(".")
         plt.savefig(save_path_split[0] + "_bic." + save_path_split[1], bbox_inches="tight")
+        with open(log_path, "a") as f:
+            f.write("Best K considering BIC\n")
+            f.write("SKM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_skm + 2, ari_skm[best_skm], purity_skm[best_skm], nmi_skm[best_skm], acc_skm[best_skm], rewards_skm[best_skm], sil_skm[best_skm], bic_skm[best_skm]))
+            f.write("KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km + 2, ari_km[best_km], purity_km[best_km], nmi_km[best_km], acc_km[best_km], rewards_km[best_km], sil_km[best_km], bic_km[best_km]))
+            f.write("STD+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_std + 2, ari_km_std[best_km_std], purity_km_std[best_km_std], nmi_km_std[best_km_std], acc_km_std[best_km_std], rewards_km_std[best_km_std], sil_km_std[best_km_std], bic_km_std[best_km_std]))
+            f.write("MM+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_mm + 2, ari_km_mm[best_km_mm], purity_km_mm[best_km_mm], nmi_km_mm[best_km_mm], acc_km_mm[best_km_mm], rewards_km_mm[best_km_mm], sil_km_mm[best_km_mm], bic_km_mm[best_km_mm]))
+            f.write("RF+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_rf + 2, ari_km_rf[best_km_rf], purity_km_rf[best_km_rf], nmi_km_rf[best_km_rf], acc_km_rf[best_km_rf], rewards_km_rf[best_km_rf], sil_km_rf[best_km_rf], bic_km_rf[best_km_rf]))
+            f.write("RCA+KM: k = {0} , ARI = {1} , purity = {2} , NMI = {3} , ACC = {4} , Reward = {5} , SIL = {6} , BIC = {7}\n".format(best_km_rca + 2, ari_km_rca[best_km_rca], purity_km_rca[best_km_rca], nmi_km_rca[best_km_rca], acc_km_rca[best_km_rca], rewards_km_rca[best_km_rca], sil_km_rca[best_km_rca], bic_km_rca[best_km_rca]))
     plt.legend(loc="best")
-    plt.show()
+    if show_plot:
+        plt.show()
+    else:
+        plt.close()
 
     # Add legend
     legend_elements = [Line2D([0], [0], color='red', lw=4, label='SKM'),
@@ -920,8 +1076,12 @@ def experiment_estimate_k_kmeans(X, L, k_max=30, n_init=10, formulatea_as_reward
     ax.spines['left'].set_visible(False)
     ax.get_xaxis().set_ticks([])
     ax.get_yaxis().set_ticks([])
-    plt.savefig(save_path_split[0] + "_legend." + save_path_split[1], bbox_inches="tight")
-    plt.show()
+    if save_path is not None:
+        plt.savefig(save_path_split[0] + "_legend." + save_path_split[1], bbox_inches="tight")
+    if show_plot:
+        plt.show()
+    else:
+        plt.close()
 
 
 def experiment_runtime_rows(save_path=None):
@@ -1119,14 +1279,14 @@ def experiment_coclustering():
                 EvaluationDataset("Wholesales", load_wholesale_customers),
                 EvaluationDataset("SportA", load_sport_articles),
                 EvaluationDataset("Optdigits", load_optdigits),
-                EvaluationDataset("BBCSport", load_bbc_sports),
+                EvaluationDataset("BBCSports", load_bbc_sports),
                 EvaluationDataset("BBCNews", load_bbc_news_summaries),
                 EvaluationDataset("WebKB", load_webkb),
                 EvaluationDataset("Reuters", load_reuters21578),
                 EvaluationDataset("20NewsG", load_newsgroups),
                 EvaluationDataset("MouseAtlas", load_mouse_cell_atlas),
                 EvaluationDataset("GeneExp", load_gene_expression_cancer_rna_seq),
-                EvaluationDataset("HumanDendritic", load_human_dendritic_cells)]
+                EvaluationDataset("HDendritic", load_human_dendritic_cells)]
     algorithms =[EvaluationAlgorithm("CROINFO", CoclustInfo, params={"n_clusters":None, "n_col_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("CoclustMod", CoclustMod, params={"n_clusters":None, "n_init":10}),
                 EvaluationAlgorithm("CoclustSpecMod", CoclustSpecMod, params={"n_clusters":None, "n_init":10}),
@@ -1193,8 +1353,9 @@ def visualize_zero_column_distribution(X, L, save_path=None):
     plt.show()
     
     threeCPO = ThreeCPO(n_clusters, n_init=10).fit(X)
+    print("ARI", ari(L, threeCPO.labels_))
     n_zeros_c_one = (X[:, threeCPO.c_one_] == 0).sum(0)
-    print("C_one:", n_zeros_c_one)
+    print("C_one:", threeCPO.c_one_.sum(), "n zero cols:", n_zeros_c_one)
     plt.hist(n_zeros_c_one, bins = min(n_zeros_c_one.max()-n_zeros_c_one.min() + 1, 50))
     plt.xticks(fontsize=15)
     plt.yticks(fontsize=15)
@@ -1208,7 +1369,7 @@ def visualize_zero_column_distribution(X, L, save_path=None):
     plt.show()
     if threeCPO.c_zero_.sum() > 1:
         n_zeros_c_zero = (X[:, threeCPO.c_zero_] == 0).sum(0)
-        print("C_zero:", n_zeros_c_zero)
+        print("C_zero:", threeCPO.c_zero_.sum(), "n zero cols:", n_zeros_c_zero)
         plt.hist(n_zeros_c_zero, bins = min(n_zeros_c_zero.max()-n_zeros_c_zero.min() + 1, 50))
         plt.xticks(fontsize=15)
         plt.yticks(fontsize=15)
@@ -1224,7 +1385,7 @@ def visualize_zero_column_distribution(X, L, save_path=None):
         print("C_zero is empty. Plot will be skipped")
     if threeCPO.c_minus_.sum() > 1:
         n_zeros_c_minus = (X[:, threeCPO.c_minus_] == 0).sum(0)
-        print("C_minus:", n_zeros_c_minus)
+        print("C_minus:", threeCPO.c_minus_.sum(), "n zero cols:", n_zeros_c_minus)
         plt.hist(n_zeros_c_minus, bins = min(n_zeros_c_minus.max()-n_zeros_c_minus.min() + 1, 50))
         plt.xticks(fontsize=15)
         plt.yticks(fontsize=15)
@@ -1246,4 +1407,4 @@ def get_data_info():
         ratio_0 = np.round((X==0).sum() / (X.shape[0] * X.shape[1]) * 100, 0)
         un_L, size_L = np.unique(L, return_counts=True)
         ratio_size = np.round(np.min(size_L)/np.max(size_L), 2)
-        print("{0} & ${1}$ & ${2}$ & ${3}$ & ${4}%$ & ${5}$".format(dataloader.__name__, X.shape[0], X.shape[1], len(un_L), ratio_0, ratio_size))
+        print("{0} & ${1}$ & ${2}$ & ${3}$ & $[{4},{5}]$ & ${6}%$ & ${7}$".format(dataloader.__name__, X.shape[0], X.shape[1], len(un_L), X.min(), X.max(), ratio_0, ratio_size))
