@@ -90,17 +90,19 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
             # Initialize clusters
             centers = kpp(X, self.n_clusters, random_state=self.random_state)[0]
             centers = normalize(centers)
-            labels, _ = pairwise_distances_argmin_min(X, centers, metric='euclidean', metric_kwargs={'squared': True})
-            sum_of_distances = np.inf
             for iteration in range(self.max_iter):
+                cosine_similarity = X @ centers.T
+                labels = cosine_similarity.argmax(1)
                 # Optimization step
-                centers = np.array([np.mean(X[labels == cluster_id], axis=0) for cluster_id in range(self.n_clusters)])
+                old_centers = centers
+                centers = np.ones((self.n_clusters, X.shape[1]))
+                for cluster_id in range(self.n_clusters):
+                    cluster_subset = X[labels == cluster_id]
+                    if cluster_subset.shape[0] > 0:
+                        centers[cluster_id] = np.mean(cluster_subset, axis=0)
                 centers = normalize(centers)
-                old_sum_of_distances = sum_of_distances
-                labels, distances = pairwise_distances_argmin_min(X, centers, metric='euclidean', metric_kwargs={'squared': True})
-                sum_of_distances = distances.sum()
                 # Check convergence
-                if sum_of_distances >= old_sum_of_distances - self.tol:
+                if np.linalg.norm(old_centers - centers) < self.tol:
                     break
             inertia_iter = self.calculate_inertia(X, centers, labels)
             # Check if run was better than other iterations
@@ -125,7 +127,9 @@ class SphericalKMeans(BaseEstimator, ClusterMixin):
         self : np.ndarray
             The predicted labels
         """
-        labels, _ = pairwise_distances_argmin_min(X, self.cluster_centers_, metric='euclidean', metric_kwargs={'squared': True})
+        X = normalize(X)
+        cosine_similarity = X @ self.cluster_centers_.T
+        labels = cosine_similarity.argmax(1)
         return labels
 
 
@@ -321,10 +325,11 @@ class PoissonC(PoissonL):
         labels : np.ndarray
             The updated labels
         """
-        diffs = np.zeros((X.shape[0], self.n_clusters))
-        for clust in range(self.n_clusters):
-            mus = row_lambdas.reshape((-1,1)) @ column_lambdas[clust].reshape((1,-1))
-            diffs_clust = (X - mus)**2 / mus
-            diffs[:, clust] = diffs_clust.sum(1)
+        row_lamdas_reshape = row_lambdas.reshape((-1, 1))
+        X_scaled = (X ** 2)  / row_lamdas_reshape
+        term1 = X_scaled @ (1. / column_lambdas).T
+        term2 = 2 * row_lamdas_reshape
+        term3 = row_lamdas_reshape * column_lambdas.sum(1).reshape((1, -1))
+        diffs = term1 - term2 + term3
         labels = np.argmin(diffs, axis=1)
         return labels
